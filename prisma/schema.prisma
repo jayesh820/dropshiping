@@ -1,0 +1,603 @@
+// ============================================
+// TRYRIX — Prisma Schema
+// ============================================
+// All monetary values stored as integers in PAISE (₹799 = 79900).
+// Supabase Auth owns authentication; this schema owns business data.
+// Hybrid inventory: stocked variants track stock, POD variants don't.
+// ============================================
+
+generator client {
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  previewFeatures = ["fullTextSearchPostgres"]
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ──────────────────────────────────────────────
+// ENUMS
+// ──────────────────────────────────────────────
+
+enum Role {
+  CUSTOMER
+  ADMIN
+}
+
+enum FulfillmentType {
+  STOCKED
+  PRINT_ON_DEMAND
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  REFUNDED
+}
+
+enum CouponType {
+  PERCENTAGE
+  FLAT
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// ──────────────────────────────────────────────
+// USER & ADDRESS
+// ──────────────────────────────────────────────
+
+/// User profile — synced with Supabase Auth via supabaseId.
+/// Supabase owns login/session; this table owns business data.
+model User {
+  id         String   @id @default(cuid())
+  supabaseId String   @unique /// UUID from Supabase Auth
+  email      String   @unique
+  name       String?
+  phone      String? /// Optional — no SMS auth, just for shipping
+  avatarUrl  String?
+  role       Role     @default(CUSTOMER)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  // Relations
+  addresses Address[]
+  orders    Order[]
+  cart      Cart?
+  wishlist  Wishlist?
+  reviews   Review[]
+  auditLogs AuditLog[]
+
+  // Coupons assigned specifically to this user
+  assignedCoupons CouponAssignment[]
+
+  @@map("users")
+}
+
+/// Shipping address — users can have multiple.
+model Address {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  label        String? /// e.g. "Home", "Office"
+  fullName     String
+  phone        String
+  addressLine1 String
+  addressLine2 String?
+  city         String
+  state        String
+  pincode      String /// Indian PIN code (6 digits)
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  orders Order[]
+
+  @@map("addresses")
+}
+
+// ──────────────────────────────────────────────
+// PRODUCT CATALOG
+// ──────────────────────────────────────────────
+
+/// Product — a design/style (e.g. "Galaxy Oversized Tee").
+/// Has multiple variants (size × color combinations).
+model Product {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique /// SEO-friendly URL: /products/galaxy-oversized-tee
+  description String?  @db.Text
+  features    String[] /// Bullet-point features (e.g. "100% cotton", "240 GSM")
+
+  // Cloudinary image URLs — first image is the hero
+  images String[]
+
+  // Category relation
+  categoryId String?
+  category   Category? @relation(fields: [categoryId], references: [id])
+
+  // Visibility & status
+  isPublished Boolean  @default(false) /// Draft until admin publishes
+  isFeatured  Boolean  @default(false) /// Show on homepage
+  tags        String[] /// Freeform tags for filtering/search
+
+  // SEO
+  metaTitle       String?
+  metaDescription String?
+
+  // Postgres full-text search vector — populated via DB trigger
+  // on name + description changes. Queried with @@ operator.
+  searchVector Unsupported("tsvector")?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  variants      ProductVariant[]
+  reviews       Review[]
+  wishlistItems WishlistItem[]
+
+  /// If this product is a combo, the component variants it contains.
+  comboComponents ComboComponent[] @relation("ComboParent")
+
+  @@index([searchVector], type: Gin)
+  @@map("products")
+}
+
+/// ProductVariant — a specific purchasable SKU (size × color × fulfillment type).
+/// Stocked variants track availableStock/reservedStock.
+/// POD variants leave stock fields at 0 (ignored by business logic).
+model ProductVariant {
+  id        String  @id @default(cuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  sku String @unique /// Internal SKU code
+
+  // ── Legacy clothing axes — nullable since the jewellery conversion.
+  // Jewellery is largely single-SKU: both are null on new products.
+  size     String? /// Legacy clothing size, e.g. "S", "M", "L"
+  color    String? /// Legacy clothing colour, e.g. "Black"
+  colorHex String? /// Hex code for UI swatch, e.g. "#1a1a1a"
+
+  // ── Generic option axis — the jewellery replacement for size/colour.
+  // The axis is NAMED per product (optionLabel) rather than fixed to "Size",
+  // so the admin can type "Plating", "Free Size", "Length", etc.
+  optionLabel String? /// Axis name, e.g. "Plating"
+  optionValue String? /// Axis value, e.g. "Gold"
+  optionHex   String? /// Optional swatch colour for the value
+
+  // Price in PAISE — ₹799 = 79900
+  price          Int /// Current selling price in paise
+  compareAtPrice Int? /// Original/MRP price in paise (shows strikethrough)
+
+  // Fulfillment
+  fulfillmentType FulfillmentType @default(STOCKED)
+
+  // Stock tracking — only meaningful for STOCKED variants
+  // POD variants: both default to 0, ignored by business logic
+  availableStock Int @default(0) /// Units ready to sell
+  reservedStock  Int @default(0) /// Unused — reserved for a future hold/TTL system
+  lowStockAlert  Int @default(5) /// Trigger alert when availableStock <= this
+
+  // Variant-specific image (e.g. color swatch photo)
+  image String?
+
+  // Weight in grams — needed for shipping calculation
+  weightGrams Int?
+
+  isActive Boolean @default(true) /// Soft disable without deleting
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  cartItems  CartItem[]
+  orderItems OrderItem[]
+
+  /// Combos that include this variant as a component.
+  comboUsages ComboComponent[] @relation("ComboComponentOf")
+
+  // NOTE: the old @@unique([productId, size, color]) was dropped in the jewellery
+  // conversion. Postgres treats NULLs as DISTINCT, so once size/color became
+  // nullable that index enforced nothing on the jewellery path (every row is
+  // (productId, NULL, NULL)). `sku @unique` is a stronger, global guarantee;
+  // duplicate optionValues are rejected in the admin API instead.
+  @@index([productId, isActive])
+  @@map("product_variants")
+}
+
+/// Category — flat with optional parent for subcategories.
+model Category {
+  id          String  @id @default(cuid())
+  name        String
+  slug        String  @unique
+  description String?
+  image       String? /// Category banner image (Cloudinary)
+
+  parentId String?
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryTree")
+
+  products Product[]
+
+  sortOrder Int     @default(0) /// Admin-controlled display order
+  isActive  Boolean @default(true)
+
+  /// When true, products in this category are COMBO products: the admin product
+  /// form reveals the component picker, and a sale deducts component stock.
+  /// Flagged on the category (not the slug) so renaming it is safe.
+  isCombo Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("categories")
+}
+
+// ──────────────────────────────────────────────
+// COMBOS
+// ──────────────────────────────────────────────
+
+/// ComboComponent — links a COMBO product to the variants it contains.
+///
+/// A combo is NOT a separate entity: it is an ordinary Product sitting in a
+/// Category flagged `isCombo`, with its own images, price and PDP. The
+/// storefront renders it like any other product. This table exists purely so
+/// stock resolves correctly — selling a combo deducts its COMPONENTS' stock.
+///
+/// Combo availability is intentionally NOT computed from component stock:
+/// per client decision combos are always purchasable, and overselling is
+/// allowed (surfaced to the admin as negative stock).
+model ComboComponent {
+  id String @id @default(cuid())
+
+  /// The combo product (lives in a category where isCombo = true)
+  comboProductId String
+  comboProduct   Product @relation("ComboParent", fields: [comboProductId], references: [id], onDelete: Cascade)
+
+  /// A specific variant included in the combo.
+  /// Restrict: don't let a variant vanish while a live combo still needs it.
+  componentVariantId String
+  componentVariant   ProductVariant @relation("ComboComponentOf", fields: [componentVariantId], references: [id], onDelete: Restrict)
+
+  /// How many of this component are in one combo
+  quantity Int @default(1)
+
+  createdAt DateTime @default(now())
+
+  @@unique([comboProductId, componentVariantId])
+  @@index([comboProductId])
+  @@map("combo_components")
+}
+
+// ──────────────────────────────────────────────
+// ORDERS
+// ──────────────────────────────────────────────
+
+/// Order — a placed purchase. Supports both logged-in users and guest checkout.
+/// For guests: userId is null, guestEmail is set.
+model Order {
+  id          String @id @default(cuid())
+  orderNumber String @unique /// Human-readable: TRX-20260704-XXXX
+
+  // Customer — one of these will be set
+  userId     String?
+  user       User?   @relation(fields: [userId], references: [id])
+  guestEmail String? /// For guest checkout (no account)
+
+  // Shipping address snapshot (copied at order time, not a reference)
+  addressId       String?
+  address         Address? @relation(fields: [addressId], references: [id])
+  shippingName    String
+  shippingPhone   String
+  shippingAddress String   @db.Text /// Full formatted address at time of order
+  shippingCity    String
+  shippingState   String
+  shippingPincode String
+
+  // Order status
+  status OrderStatus @default(PENDING)
+
+  // Payment (Razorpay)
+  paymentStatus     PaymentStatus @default(PENDING)
+  razorpayOrderId   String?       @unique /// Razorpay order ID
+  razorpayPaymentId String? /// Razorpay payment ID (after capture)
+  razorpaySignature String? /// For verification
+
+  // ── Refunds ──
+  // `refundedAmount` is the double-refund guard: a refund is only allowed while
+  // refundedAmount < totalAmount, so partial refunds accumulate and a repeated
+  // full refund is rejected. razorpayRefundId records the LAST refund made.
+  razorpayRefundId String? /// Razorpay refund ID
+  refundedAmount   Int      @default(0) /// Cumulative, in paise
+  refundedAt       DateTime?
+  refundReason     String?  @db.Text
+
+  // Pricing in PAISE
+  subtotal       Int /// Sum of item prices before discount
+  discountAmount Int @default(0) /// Coupon discount applied
+  shippingAmount Int @default(0) /// Shipping cost
+  totalAmount    Int /// Final amount charged
+
+  // Coupon used
+  couponId   String?
+  coupon     Coupon? @relation(fields: [couponId], references: [id])
+  couponCode String? /// Snapshot of code used
+
+  // ── Tracking (manual — NO courier integration) ──
+  // The client declined Shiprocket and arranges couriers herself, so these are
+  // plain text she types in admin and the customer sees on their order.
+  // Deliberately unvalidated so ANY courier works (see PROJECT_BRIEF.md).
+  courierName    String? /// e.g. "Delhivery", "India Post"
+  trackingNumber String?
+  trackingUrl    String? /// Optional direct link to the courier's tracking page
+  shippedAt      DateTime?
+  deliveredAt    DateTime?
+
+  // Notes
+  customerNote String? @db.Text /// Note from customer
+  adminNote    String? @db.Text /// Internal note from admin
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  items OrderItem[]
+
+  @@index([userId])
+  @@index([guestEmail])
+  @@index([status])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+/// OrderItem — snapshots price at time of purchase.
+/// Price changes on variants don't affect historical orders.
+model OrderItem {
+  id      String @id @default(cuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  variantId String
+  variant   ProductVariant @relation(fields: [variantId], references: [id])
+
+  // Snapshot fields — captured at order time, never updated.
+  // size/color are nullable (jewellery is single-SKU); variantOption holds the
+  // pre-joined generic axis for display, e.g. "Plating: Gold".
+  productName     String
+  variantSize     String?
+  variantColor    String?
+  variantOption   String?
+  sku             String
+  fulfillmentType FulfillmentType
+
+  quantity   Int
+  unitPrice  Int /// Price per unit in paise at time of order
+  totalPrice Int /// quantity × unitPrice
+
+  createdAt DateTime @default(now())
+
+  @@map("order_items")
+}
+
+// ──────────────────────────────────────────────
+// CART (separate from wishlist per PRD)
+// ──────────────────────────────────────────────
+
+/// Cart — one per user. Guests use sessionId (cookie-based).
+/// Cart is separate from Wishlist per PRD requirement.
+model Cart {
+  id String @id @default(cuid())
+
+  // Logged-in user OR guest session — one will be set
+  userId    String? @unique
+  user      User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId String? @unique /// For guest/visitor carts
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  items CartItem[]
+
+  @@map("carts")
+}
+
+/// CartItem — links to a specific variant (size × color chosen).
+model CartItem {
+  id     String @id @default(cuid())
+  cartId String
+  cart   Cart   @relation(fields: [cartId], references: [id], onDelete: Cascade)
+
+  variantId String
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  quantity Int @default(1)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([cartId, variantId]) /// No duplicate variants in same cart
+  @@map("cart_items")
+}
+
+// ──────────────────────────────────────────────
+// WISHLIST (separate from cart per PRD)
+// ──────────────────────────────────────────────
+
+/// Wishlist — one per user. Requires account (visitors can't wishlist).
+/// You wishlist a product (design), pick size/color when moving to cart.
+model Wishlist {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  items WishlistItem[]
+
+  @@map("wishlists")
+}
+
+/// WishlistItem — links to Product (not variant). User picks variant at cart time.
+model WishlistItem {
+  id         String   @id @default(cuid())
+  wishlistId String
+  wishlist   Wishlist @relation(fields: [wishlistId], references: [id], onDelete: Cascade)
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([wishlistId, productId]) /// No duplicate products in same wishlist
+  @@map("wishlist_items")
+}
+
+// ──────────────────────────────────────────────
+// COUPONS
+// ──────────────────────────────────────────────
+
+/// Coupon — created by admin only.
+/// Can be global (available to all) or assigned to specific customers via CouponAssignment.
+model Coupon {
+  id          String  @id @default(cuid())
+  code        String  @unique /// e.g. "LAUNCH20", "WELCOME10"
+  description String?
+
+  type  CouponType /// PERCENTAGE or FLAT
+  value Int /// Percentage (e.g. 20 for 20%) or flat amount in paise
+
+  // Constraints
+  minOrderAmount Int? /// Minimum cart value in paise to apply
+  maxDiscount    Int? /// Cap on discount in paise (for percentage coupons)
+  usageLimit     Int? /// Total uses allowed (null = unlimited)
+  usageCount     Int  @default(0) /// Current total uses
+  perUserLimit   Int  @default(1) /// Max uses per customer
+
+  // Availability
+  isActive  Boolean   @default(true)
+  startsAt  DateTime  @default(now())
+  expiresAt DateTime? /// Null = no expiry
+
+  // If true, only assigned customers can use this coupon
+  isCustomerSpecific Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  orders      Order[]
+  assignments CouponAssignment[]
+
+  @@map("coupons")
+}
+
+/// CouponAssignment — assigns a coupon to a specific customer.
+/// Only relevant when coupon.isCustomerSpecific = true.
+model CouponAssignment {
+  id       String @id @default(cuid())
+  couponId String
+  coupon   Coupon @relation(fields: [couponId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  usedCount Int @default(0) /// Track per-user usage for this assignment
+
+  createdAt DateTime @default(now())
+
+  @@unique([couponId, userId]) /// One assignment per coupon per user
+  @@map("coupon_assignments")
+}
+
+// ──────────────────────────────────────────────
+// REVIEWS
+// ──────────────────────────────────────────────
+
+/// Review — linked to User + Product. Moderated by admin.
+/// userId is optional to support seeded/imported reviews.
+model Review {
+  id     String  @id @default(cuid())
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  rating Int /// 1-5 stars
+  title  String?
+  body   String?  @db.Text
+  images String[] /// Customer-uploaded review images (Cloudinary)
+
+  // Author info — either from User relation or guest fields
+  guestAuthor String? /// Display name for seeded/guest reviews
+  isVerifiedPurchase Boolean @default(false) /// True if user purchased this product
+
+  status ReviewStatus @default(PENDING) /// Admin moderation
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, productId]) /// One review per user per product
+  @@index([productId, status])
+  @@map("reviews")
+}
+
+// ──────────────────────────────────────────────
+// AUDIT LOG
+// ──────────────────────────────────────────────
+
+/// AuditLog — tracks admin actions for accountability.
+/// Generic action + details pattern — flexible for any action type.
+model AuditLog {
+  id     String  @id @default(cuid())
+  userId String? /// Admin who performed the action
+  user   User?   @relation(fields: [userId], references: [id])
+
+  action    String /// e.g. "product.create", "order.cancel", "coupon.update"
+  entity    String? /// e.g. "Product", "Order"
+  entityId  String? /// ID of the affected entity
+  details   Json? /// Arbitrary JSON with before/after or context
+  ipAddress String? /// Request IP for security auditing
+
+  createdAt DateTime @default(now())
+
+  @@index([action])
+  @@index([entity, entityId])
+  @@index([userId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ──────────────────────────────────────────────
+// SITE SETTINGS
+// ──────────────────────────────────────────────
+
+/// Key-value store for site-wide configuration
+/// (hero banner, announcement bar, etc.)
+model SiteSetting {
+  key       String   @id
+  value     String   @db.Text /// JSON-encoded value
+  updatedAt DateTime @updatedAt
+
+  @@map("site_settings")
+}

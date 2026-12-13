@@ -1,0 +1,317 @@
+@import "tailwindcss" source("../");
+
+@theme {
+  --color-bg: #fffcf8;            /* page ground — warm cream */
+  --color-surface: #ffffff;       /* cards sit bright against the ground */
+  --color-surface-2: #f5efe7;     /* subtle wells, hovers, image backdrops */
+  --color-paper: #28201b;         /* primary text — warm near-black */
+  --color-muted: #6b5d57;         /* secondary text */
+  --color-faint: #796a60;         /* tertiary text, meta */
+  --color-line: rgba(28, 22, 20, 0.10);
+  --color-line-strong: rgba(28, 22, 20, 0.22);
+
+  --color-volt: #874222;
+  --color-volt-dim: rgba(135, 66, 34, 0.07);
+  --color-volt-strong: #582813;
+
+  --color-blush: #f3e9d2;
+  --color-blush-deep: #ddc48a;
+
+  --color-danger: #c0392b;
+  --color-success: #2f7d4f;
+
+  /* ── Type ──
+     Vars injected by next/font in layout.tsx.
+     Display face is a serif now: jewellery reads as craft, not streetwear. */
+  --font-display: var(--font-fraunces), Georgia, "Times New Roman", serif;
+  --font-sans: var(--font-epilogue), system-ui, -apple-system, sans-serif;
+
+  /* ── Radius: soft edges (was 0px brutalist squares) ── */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 10px;
+  --radius-2xl: 26px;
+  --radius-3xl: 34px;
+}
+
+/* ── Base ── */
+:root {
+  color-scheme: light;
+  /* Legacy vars kept pointing at tokens for any pre-redesign stragglers */
+  --color-accent: #874222;
+  --color-accent-hover: #582813;
+  --color-bg-primary: #fffcf8;
+  --color-bg-card: #ffffff;
+  --color-bg-elevated: #f5efe7;
+  --color-border: rgba(28, 22, 20, 0.10);
+  --color-text-primary: #28201b;
+  --color-text-secondary: #6b5d57;
+  --color-text-muted: #796a60;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--color-bg);
+  color: var(--color-paper);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  position: relative;
+}
+
+/* ── Mobile Touch Fix ── */
+button,
+[role="button"],
+a,
+input,
+select,
+textarea,
+label {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: rgba(135, 66, 34, 0.10);
+}
+
+/* ── Scrollbar (dark) ── */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--color-surface-2);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-blush-deep);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-volt);
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #ddc48a #f5efe7;
+}
+
+/* ── Selection & Focus ── */
+::selection {
+  background-color: var(--color-blush);
+  color: var(--color-paper);
+}
+:focus-visible {
+  outline: 2px solid var(--color-volt);
+  outline-offset: 2px;
+}
+
+/* ══════════════════════════════════════════
+   Typography helpers
+   ══════════════════════════════════════════ */
+
+/* Was outlined "editorial" type (a streetwear device). Retired for jewellery:
+   these now render as solid brand text. Classes kept so existing markup is
+   unaffected — this is a deliberate no-op shim, not dead code. */
+.text-outline {
+  color: var(--color-paper);
+}
+.text-outline-volt {
+  color: var(--color-volt);
+}
+
+/* ══════════════════════════════════════════
+   Brutalist depth (blur-free)
+   ══════════════════════════════════════════ */
+/* Soft elevation replaces the brutalist hard offsets. Names kept because they
+   are used across ~30 components; only the rendering changed. */
+.shadow-hard {
+  box-shadow: 0 10px 30px -12px rgba(28, 22, 20, 0.22);
+}
+.shadow-hard-volt {
+  box-shadow: 0 10px 30px -12px rgba(135, 66, 34, 0.30);
+}
+.shadow-hard-sm {
+  box-shadow: 0 4px 14px -6px rgba(28, 22, 20, 0.18);
+}
+.shadow-hard-sm-volt {
+  box-shadow: 0 4px 14px -6px rgba(135, 66, 34, 0.24);
+}
+
+/* ══════════════════════════════════════════
+   Jewellery-specific utilities
+   ══════════════════════════════════════════ */
+
+/* Product image wells — a soft tint so white-background jewellery
+   photography does not float on a white card. */
+.product-well {
+  background: linear-gradient(160deg, #faf6ee 0%, #f1ead9 100%);
+}
+
+/* Gradient primary action.
+   A flat wine block reads heavy at full width on a phone; a subtle two-stop
+   gradient gives the button depth without shouting. Deliberately narrow in
+   range (wine -> deep wine) — a rainbow gradient would cheapen the brand. */
+.btn-gradient {
+  background-image: linear-gradient(135deg, #9e5331 0%, #874222 60%, #582813 100%);
+  /* Hairline gold rim — the detail that made option C read as jewellery
+     rather than as a generic dark-green button. */
+  box-shadow: inset 0 0 0 1px rgba(221, 196, 138, 0.45);
+}
+.btn-gradient:hover {
+  background-image: linear-gradient(135deg, #864222 0%, #703018 60%, #4a2113 100%);
+}
+
+/* Loading skeleton (Phase 5 requirement: product grids need skeletons) */
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--color-surface-2) 25%,
+    #ece5d6 50%,
+    var(--color-surface-2) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
+}
+
+/* ══════════════════════════════════════════
+   Keyframes
+   ══════════════════════════════════════════ */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes slideInLeft {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@keyframes slideOutLeft {
+  from { transform: translateX(0); }
+  to { transform: translateX(-100%); }
+}
+@keyframes slideInRight {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+@keyframes slideOutRight {
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
+}
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+@keyframes marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+@keyframes bounce-once {
+  0%, 100% { transform: scale(1); }
+  20% { transform: scale(1.15); }
+  40% { transform: scale(0.95); }
+  60% { transform: scale(1.05); }
+  80% { transform: scale(0.98); }
+}
+@keyframes slide-in-right {
+  from { transform: translateX(100%); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+.animate-fade-in { animation: fadeIn 0.5s ease-out forwards; }
+.animate-slide-in-left { animation: slideInLeft 0.3s ease-out forwards; }
+.animate-slide-out-left { animation: slideOutLeft 0.3s ease-out forwards; }
+.animate-slide-in-right { animation: slide-in-right 0.3s ease-out; }
+
+.animate-shimmer {
+  background: linear-gradient(90deg, #141414 25%, #1c1c1c 50%, #141414 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+}
+
+.animate-marquee {
+  animation: marquee 30s linear infinite;
+}
+
+.animate-bounce-once {
+  animation: bounce-once 0.6s ease-out;
+}
+
+/* Stagger children (legacy entrance util — new code uses <Reveal stagger>) */
+.stagger-children > * {
+  opacity: 0;
+  animation: fadeIn 0.4s ease-out forwards;
+}
+.stagger-children > *:nth-child(1) { animation-delay: 0.05s; }
+.stagger-children > *:nth-child(2) { animation-delay: 0.1s; }
+.stagger-children > *:nth-child(3) { animation-delay: 0.15s; }
+.stagger-children > *:nth-child(4) { animation-delay: 0.2s; }
+.stagger-children > *:nth-child(5) { animation-delay: 0.25s; }
+.stagger-children > *:nth-child(6) { animation-delay: 0.3s; }
+.stagger-children > *:nth-child(7) { animation-delay: 0.35s; }
+.stagger-children > *:nth-child(8) { animation-delay: 0.4s; }
+
+/* Utility: hide scrollbar */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Form inputs (shared admin + checkout styling until those pages migrate).
+   radius was 0 here — a leftover from the brutalist dark theme, which left
+   square inputs sitting inside the redesign's rounded cards. Focus was a
+   border-colour change only: a 1px shift is easy to miss, and the admin is
+   a keyboard-heavy, form-heavy surface, so it now gets a real ring. */
+.admin-input {
+  width: 100%;
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  padding: 0.625rem 0.875rem;
+  font-size: 1rem;
+  color: var(--color-paper);
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.admin-input::placeholder {
+  color: var(--color-faint);
+}
+.admin-input:focus {
+  border-color: var(--color-volt);
+  box-shadow: 0 0 0 3px var(--color-volt-dim);
+}
+.admin-input:disabled {
+  background-color: var(--color-surface-2);
+  color: var(--color-faint);
+  cursor: not-allowed;
+}
+/* Native selects and date inputs render their own chrome; keep them in family. */
+select.admin-input {
+  appearance: none;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236b5d57' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.625rem center;
+  background-size: 1.1rem;
+  padding-right: 2.25rem;
+}
+
+/* ── Reduced motion: kill all non-essential animation ── */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .stagger-children > * {
+    opacity: 1;
+  }
+}

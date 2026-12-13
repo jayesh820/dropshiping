@@ -1,0 +1,15 @@
+.env*
+.local-postgres/
+.palette-backup/
+.opencode/
+.next/
+node_modules/
+src/generated/
+supabase/
+scripts/share.ps1
+SHARE.bat
+START-LOCAL.bat
+*.bak
+*.log
+*.tsbuildinfo
+*.md
