@@ -4,12 +4,6 @@
 // Orders History Page
 // ============================================
 // Fetches orders from the database via API.
-// Falls back to localStorage for legacy orders.
-//
-// LOGIC FROZEN: /api/orders/my fetch + legacy mapping,
-// expand/collapse state, invoice payload.
-// ============================================
-
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import Button from "@/components/ui/Button";
@@ -42,6 +36,8 @@ interface Order {
   shippingState: string;
   shippingPincode: string;
   paymentStatus: string;
+  paymentMethod:"cod"|"razorpay";
+  refundedAmount:number;
   status: string;
   // Manual courier tracking, typed in by the store owner.
   courierName?: string | null;
@@ -89,67 +85,14 @@ export default function OrdersPage() {
   const [mounted, setMounted] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  useEffect(() => {
-    async function loadOrders() {
-      try {
-        const res = await fetch("/api/orders/my");
-        if (res.ok) {
-          const data = await res.json();
-          if (data.orders && data.orders.length > 0) {
-            setOrders(data.orders);
-            setMounted(true);
-            return;
-          }
-        }
-      } catch {
-        // Fall through to localStorage
-      }
-
-      // Fallback: load from localStorage (legacy orders)
-      try {
-        const stored = localStorage.getItem("tryrix_orders");
-        if (stored) {
-          const legacy = JSON.parse(stored);
-          // Map legacy shape to new shape
-          const mapped = legacy.map((o: Record<string, unknown>) => ({
-            id: o.id,
-            orderNumber: o.id,
-            createdAt: o.date,
-            items: (o.items as Array<Record<string, unknown>>).map((item) => ({
-              productName: item.name,
-              // Pre-DB localStorage orders stored one combined string.
-              // Keep it whole rather than re-splitting on " / ".
-              variantSize: null,
-              variantColor: null,
-              variantOption: (item.variant as string) || null,
-              quantity: item.quantity,
-              unitPrice: item.price,
-            })),
-            subtotal: o.subtotal,
-            shippingAmount: o.shipping,
-            discountAmount: o.discount,
-            totalAmount: o.total,
-            couponCode: o.coupon,
-            shippingName: (o.address as Record<string, string>)?.fullName || "",
-            shippingPhone: (o.address as Record<string, string>)?.phone || "",
-            shippingAddress: [
-              (o.address as Record<string, string>)?.line1,
-              (o.address as Record<string, string>)?.line2,
-            ].filter(Boolean).join(", "),
-            shippingCity: (o.address as Record<string, string>)?.city || "",
-            shippingState: (o.address as Record<string, string>)?.state || "",
-            shippingPincode: (o.address as Record<string, string>)?.pincode || "",
-            paymentStatus: o.paymentStatus,
-            status: o.status,
-          }));
-          setOrders(mapped);
-        }
-      } catch { /* ignore */ }
-      setMounted(true);
-    }
-    loadOrders();
-  }, []);
-
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>{
+    fetch("/api/orders/my",{signal:AbortSignal.timeout(15000)}).then(async res=>{
+      if(!res.ok) throw new Error();
+      setOrders((await res.json()).orders);
+    }).catch(()=>setFailed(true)).finally(()=>setMounted(true));
+  },[]);
+  if(failed) return <p role="alert">Orders could not be loaded. Please sign in again or refresh the page.</p>;
   if (!mounted) {
     return (
       <div className="flex items-center justify-center py-16">
@@ -324,7 +267,8 @@ export default function OrdersPage() {
                   </div>
                   <div className="border border-line bg-bg p-3">
                     <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.25em] text-faint">Payment</p>
-                    <p className="font-medium text-paper">{order.paymentStatus === "PENDING" ? "Cash on Delivery" : "Online (Razorpay)"}</p>
+                    <p className="font-medium text-paper">{order.paymentMethod === "cod" ? "Cash on Delivery" : "Online (Razorpay)"}</p>
+                    {order.refundedAmount>0 && <p>Refunded {formatPrice(order.refundedAmount)}</p>}
                     <p className="text-muted">Status: {statusLabels[order.paymentStatus] || order.paymentStatus}</p>
                   </div>
                 </div>
@@ -364,7 +308,7 @@ export default function OrdersPage() {
                       shipping: order.shippingAmount,
                       discount: order.discountAmount,
                       total: order.totalAmount,
-                      paymentMethod: order.paymentStatus === "PENDING" ? "cod" : "razorpay",
+                      paymentMethod: order.paymentMethod,
                       paymentStatus: order.paymentStatus,
                       coupon: order.couponCode,
                     })}

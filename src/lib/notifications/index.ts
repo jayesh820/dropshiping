@@ -52,10 +52,7 @@ async function sendEmail(
   // No key configured (local dev): log instead of sending, so the flow can
   // still be exercised end to end without a provider account.
   if (!apiKey || apiKey.includes("placeholder")) {
-    console.log("[Notification] (not sent — RESEND_API_KEY unset)", {
-      to: payload.to,
-      subject: payload.subject,
-    });
+    console.info("[Notification] Email disabled");
     return { success: true };
   }
 

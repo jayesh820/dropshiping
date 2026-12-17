@@ -38,6 +38,9 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 interface DashboardData {
+  cjStatus:string;
+  revenueDays:{day:string;revenue:number}[];
+  totalRevenue: number;
   revenueMonth: number;
   ordersToday: number;
   ordersMonth: number;
@@ -114,20 +117,21 @@ export default function AdminDashboard() {
         <p className="text-sm text-muted text-center max-w-sm">
           {error || "Failed to load dashboard. Please try again."}
         </p>
-        <a href="/admin/setup" className="text-xs text-volt hover:text-volt font-semibold">
-          Need admin access? →
+        <a href="/auth/login?redirect=/admin" className="text-xs text-volt hover:text-volt font-semibold">
+          Sign in again →
         </a>
       </div>
     );
   }
 
-  const revenueData = [{ day: "This Month", revenue: data.revenueMonth }];
+  const revenueData = data.revenueDays;
 
   return (
     <div className="space-y-6">
       {/* Header */}
       <div>
         <h1 className="text-2xl font-bold text-paper">Dashboard</h1>
+        <a className="text-volt" href="/admin/cj">CJ · {data.cjStatus}</a>
         <p className="text-sm text-faint mt-0.5">
           Welcome back! Here&apos;s your business overview.
         </p>
@@ -135,11 +139,15 @@ export default function AdminDashboard() {
 
       {/* ═══════════ KPI CARDS ═══════════ */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+        <KPICard label="Net captured revenue" value={formatPrice(data.totalRevenue)} />
+        <KPICard label="Products" value={String(data.totalProducts)} />
+        <KPICard label="Orders" value={String(data.totalOrders)} />
         <KPICard label="Revenue (Month)" value={formatPrice(data.revenueMonth)} />
         <KPICard label="Orders Today" value={String(data.ordersToday)} />
         <KPICard label="Orders (Month)" value={String(data.ordersMonth)} />
         <KPICard label="Avg Order Value" value={formatPrice(data.avgOrderValue)} />
         <KPICard label="Pending Reviews" value={String(data.pendingReviews)} />
+        {["PENDING","DELIVERED","CANCELLED"].map((status,i)=><KPICard key={status} label={["Pending orders","Completed orders","Cancelled orders"][i]} value={String(data.orderStatusCounts.find(s=>s.name===status)?.value??0)} />)}
         <KPICard label="Customers" value={String(data.totalCustomers)} />
       </div>
 
@@ -151,6 +159,7 @@ export default function AdminDashboard() {
             <h2 className="text-sm font-bold text-paper">Revenue</h2>
             <span className="text-[10px] text-faint font-semibold">This Month</span>
           </div>
+          {!revenueData.length && <p className="text-sm text-muted">No captured sales this month.</p>}
           <ResponsiveContainer width="100%" height={240}>
             <BarChart data={revenueData}>
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(28,22,20,0.10)" />

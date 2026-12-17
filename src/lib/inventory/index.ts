@@ -3,11 +3,9 @@
 // ============================================
 // Stock movement for orders, including COMBO expansion.
 //
-// POLICY (client decision): overselling is ALLOWED.
-// Stock is permitted to go negative — that is the signal the admin acts on
-// (surfaced in the dashboard low-stock panel as an OVERSOLD row). We do NOT
-// block or throw, because a failed order costs a real sale; a negative number
-// costs a phone call.
+// Checkout checks availability and holds stock for pending online payments.
+// Record a late capture even if the hold has expired. Payment confirmation
+// flags a shortfall for review and holds supplier fulfillment.
 //
 // WHERE THIS IS CALLED FROM (the two paths are NOT symmetric):
 //   • COD      → api/orders/route.ts, inside the order-creation transaction.

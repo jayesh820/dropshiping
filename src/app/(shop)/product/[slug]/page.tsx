@@ -10,7 +10,6 @@ import type { Metadata } from "next";
 import {
   getProductBySlug,
   getRelatedProducts,
-  getAllProducts,
   computeProductMeta,
 } from "@/lib/db/products";
 import ProductDetailClient from "./ProductDetailClient";
@@ -61,12 +60,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   };
 }
 
-export async function generateStaticParams() {
-  const products = await getAllProducts();
-  return products.map((product) => ({
-    slug: product.slug,
-  }));
-}
+export const dynamic = "force-dynamic";
 
 export default async function ProductPage({ params }: Props) {
   const { slug } = await params;
@@ -82,7 +76,7 @@ export default async function ProductPage({ params }: Props) {
   const rawRelated = await getRelatedProducts(product.id, categorySlug, 4);
 
   // Compute derived fields
-  const activeVariants = product.variants.filter((v) => v.isActive && v.availableStock > 0);
+  const activeVariants = product.variants.filter((v) => v.isActive && (v.fulfillmentType==="PRINT_ON_DEMAND" || v.availableStock > 0));
   const allVariants = product.variants;
   const lowestPrice = allVariants.length > 0 ? Math.min(...allVariants.map((v) => v.price)) : 0;
   const highestCompare = allVariants.some((v) => v.compareAtPrice)
@@ -120,7 +114,7 @@ export default async function ProductPage({ params }: Props) {
       optionHex: v.optionHex,
       price: v.price,
       compareAtPrice: v.compareAtPrice,
-      inStock: v.isActive && v.availableStock > 0,
+      inStock: v.isActive && (v.fulfillmentType==="PRINT_ON_DEMAND" || v.availableStock > 0),
     })),
     reviews: approvedReviews.map((r) => ({
       id: r.id,

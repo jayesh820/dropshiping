@@ -1,5 +1,6 @@
 // Prisma configuration
-import "dotenv/config";
+import { config } from "dotenv";
+config({ path: process.env.NODE_ENV === "production" ? [".env.production.local", ".env.local", ".env"] : [".env.development.local",".env.local",".env"], quiet: true });
 import { defineConfig } from "prisma/config";
 
 export default defineConfig({

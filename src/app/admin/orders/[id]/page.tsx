@@ -51,6 +51,8 @@ interface OrderData {
   };
   status: string;
   courierName: string;
+  fulfillment?:{remoteId:string|null;state:string;remoteStatus:string|null;error:string|null};
+  history?:{action:string;createdAt:string}[];
   refundedAmount: number;
   refundedAt: string | null;
   refundReason: string;
@@ -140,10 +142,10 @@ export default function OrderDetailPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
-      if (res.ok) {
+      if(!res.ok) { window.alert((await res.json()).error||"Order changes could not be saved."); } else {
         setOrder({ ...order, status });
       }
-    } catch { /* ignore */ }
+    } catch { window.alert("Could not update order. Check the connection."); }
     setSaving(false);
   };
 
@@ -161,7 +163,7 @@ export default function OrderDetailPage() {
           trackingUrl: trackingUrlInput,
         }),
       });
-      if (res.ok) {
+      if(res.ok){
         setOrder({
           ...order,
           courierName: courierInput,
@@ -216,7 +218,7 @@ export default function OrderDetailPage() {
       } else {
         setRefundMsg({
           kind: "ok",
-          text: `Refunded ₹${(data.refundedAmount / 100).toLocaleString("en-IN")}.`,
+          text: data.pending?"Refund submitted. Awaiting gateway confirmation.":`Refunded ₹${(data.refundedAmount / 100).toLocaleString("en-IN")}.`,
         });
         // Re-read so status, stock and totals reflect the refund.
         const fresh = await fetch(`/api/admin/orders/${orderId}`).then((r) => r.json());
@@ -238,10 +240,10 @@ export default function OrderDetailPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ adminNotes: noteInput }),
       });
-      if (res.ok) {
+      if(!res.ok) { window.alert((await res.json()).error||"Order changes could not be saved."); } else {
         setOrder({ ...order, adminNotes: noteInput });
       }
-    } catch { /* ignore */ }
+    } catch { window.alert("Could not update order. Check the connection."); }
     setSaving(false);
   };
 
@@ -442,11 +444,20 @@ export default function OrderDetailPage() {
             </div>
           </div>
 
+          {order.fulfillment && <section className="rounded-lg border border-line bg-surface p-5">
+            <Link href="/admin/cj" className="text-volt">CJ fulfillment →</Link>
+            <p>{order.fulfillment.remoteId||"Awaiting submission"} · {order.fulfillment.state} · {order.fulfillment.remoteStatus}</p>
+            {order.fulfillment.error && <p role="alert">{order.fulfillment.error}</p>}
+          </section>}
+          {!!order.history?.length && <details className="rounded-lg border border-line p-5">
+            <summary>Order history</summary>
+            {order.history.map((event,i)=><p key={i} className="text-sm">{new Date(event.createdAt).toLocaleString("en-IN")} · {event.action}</p>)}
+          </details>}
           {/* Refunds */}
           <div className="bg-surface border border-line rounded-xl shadow-[0_1px_2px_rgba(28,22,20,0.04),0_1px_12px_rgba(28,22,20,0.03)] p-5">
             <h2 className="text-sm font-bold text-paper mb-1">Refund</h2>
 
-            {order.refundedAmount >= order.total ? (
+            {order.payment.status!=="CAPTURED" && order.payment.status!=="REFUNDED" ? <p>Only captured online payments can be refunded here.</p> : order.refundedAmount >= order.total ? (
               <>
                 <p className="mb-2 text-xs text-faint">
                   Fully refunded

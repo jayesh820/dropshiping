@@ -11,10 +11,10 @@
 // ============================================
 
 import { useState, Suspense } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
-import { getAuthCallbackUrl } from "@/lib/auth/redirect";
+import { startGoogle,safeDestination } from "@/lib/auth/redirect";
 import { BRAND } from "@/lib/brand";
 
 const inputCls =
@@ -43,10 +43,8 @@ export default function LoginPage() {
 }
 
 function LoginForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
-  const destination = searchParams.get("redirect") || "/";
-  const redirectTo = destination.startsWith("/") && !destination.startsWith("//") && !destination.includes("\\") ? destination : "/";
+  const redirectTo=safeDestination(searchParams.get("redirect"));
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -72,9 +70,8 @@ function LoginForm() {
         return;
       }
 
-      // Success — refresh the page to let middleware handle session
-      router.push(redirectTo);
-      router.refresh();
+      // A single navigation avoids racing the login redirect and session refresh.
+      window.location.replace("/auth/continue"+(searchParams.get("redirect")?"?next="+encodeURIComponent(redirectTo):""));
     } catch {
       setError("Something went wrong. Please try again.");
       setLoading(false);
@@ -84,48 +81,10 @@ function LoginForm() {
   async function handleGoogleLogin() {
     setError(null);
     setGoogleLoading(true);
-
-    try {
-      const supabase = createClient();
-      if (!supabase) {
-        setError("Authentication service not configured. Please use email login.");
-        setGoogleLoading(false);
-        return;
-      }
-
-      // Canonical redirect URL — must match the allowlists in Supabase and
-      // Google Cloud exactly. Previously built from window.location.origin,
-      // which varied by host (apex/www/preview) and silently failed.
-      const callbackUrl = getAuthCallbackUrl(redirectTo);
-
-      const { error: oauthError } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo: callbackUrl,
-          queryParams: {
-            access_type: "offline",
-            prompt: "consent",
-          },
-        },
-      });
-
-      if (oauthError) {
-        console.error("[Auth] Google sign-in could not start", {
-          message: oauthError.message,
-          status: oauthError.status,
-          callbackUrl,
-        });
-        if (oauthError.message.includes("provider") || oauthError.message.includes("not enabled")) {
-          setError("Google sign-in is not enabled yet. Please use email login for now.");
-        } else {
-          setError(oauthError.message);
-        }
-        setGoogleLoading(false);
-      }
-      // If no error, browser is redirected to Google — no further code runs
-    } catch (err) {
-      console.error("[Auth] Unexpected error starting Google sign-in", err);
-      setError("Google sign-in is not available right now. Please use email login, or try again in a moment.");
+    try{
+      await startGoogle(redirectTo);
+    }catch(err){
+      setError(err instanceof Error?err.message:"Unable to start Google sign-in.");
       setGoogleLoading(false);
     }
   }

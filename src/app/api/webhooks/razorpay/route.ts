@@ -31,7 +31,10 @@
 //         unexpected error rather than swallowing it.
 // ============================================
 
-import { NextRequest, NextResponse } from "next/server";
+import { processOrder } from "@/lib/cj/orders";
+import { enabled } from "@/lib/cj/client";
+import { after, NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
 import { verifyWebhookSignature } from "@/lib/razorpay";
 import {
   confirmRazorpayOrder,
@@ -58,6 +61,7 @@ interface RazorpayWebhookBody {
       entity?: {
         id?: string;
         payment_id?: string;
+        notes?:{requestId?:string;reason?:string};
         amount?: number;
       };
     };
@@ -101,8 +105,10 @@ export async function POST(request: NextRequest) {
 
   const event = body.event ?? "";
   const payment = body.payload?.payment?.entity;
-  const razorpayOrderId = payment?.order_id;
-  const razorpayPaymentId = payment?.id;
+  const refundEntity=body.payload?.refund?.entity;
+  const refundPayment=event.startsWith("refund.")?refundEntity?.payment_id:undefined;
+  const razorpayPaymentId = payment?.id ?? refundPayment;
+  const razorpayOrderId = payment?.order_id ?? (refundPayment ? (await prisma.order.findFirst({where:{razorpayPaymentId:refundPayment},select:{razorpayOrderId:true}}))?.razorpayOrderId : undefined);
 
   if (!razorpayOrderId || !razorpayPaymentId) {
     // An event we do not act on (refunds, settlements, subscriptions…).
@@ -140,6 +146,7 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ received: true, matched: false });
         }
 
+    if(enabled() && result.status==="confirmed") after(()=>processOrder(result.orderId));
         return NextResponse.json({
           received: true,
           orderNumber: result.orderNumber,
@@ -150,13 +157,21 @@ export async function POST(request: NextRequest) {
       // A refund made directly in the Razorpay dashboard (rather than through
       // our admin) must still be reflected here, or the store owner sees an
       // order marked paid for money she has already returned.
-      case "refund.processed":
-      case "refund.created": {
+      case "refund.failed": {
+        if(!refundEntity?.id || refundPayment!==razorpayPaymentId)return NextResponse.json({error:"Invalid refund"},{status:400});
+        const linked=await prisma.order.findUnique({where:{razorpayOrderId,razorpayPaymentId}});
+        const requestId=refundEntity.notes?.requestId;
+        if(linked)await prisma.auditLog.updateMany({where:{entity:"Order",entityId:linked.id,action:"refund.pending",
+          OR:[{details:{path:["refundId"],equals:refundEntity.id}},...(requestId?[{id:requestId}]:[])]},data:{action:"refund.failed"}});
+        return NextResponse.json({received:true});
+      }
+      case "refund.processed": {
         const refund = body.payload?.refund?.entity;
+        if(!refund?.id || !refund.amount || refund.payment_id!==razorpayPaymentId) return NextResponse.json({error:"Invalid refund"},{status:400});
         const result = await recordExternalRefund({
           razorpayOrderId,
           razorpayPaymentId,
-          refundId: refund?.id ?? null,
+          refundId: refund.id,requestId:refund.notes?.requestId,reason:refund.notes?.reason,
           amount: refund?.amount ?? payment?.amount_refunded ?? null,
         });
         console.log("[Webhook] Refund recorded", {

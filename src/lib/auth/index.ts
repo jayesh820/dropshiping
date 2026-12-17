@@ -102,7 +102,7 @@ export async function signIn(email: string, password: string) {
 }
 
 /**
- * Initiate Google OAuth sign-in (client-side).
+ * Initiate Google OAuth sign-in on the server.
  * Returns the URL to redirect the user to.
  * The callback route (/auth/callback) handles the code exchange.
  */
@@ -113,10 +113,8 @@ export async function getGoogleOAuthUrl(redirectTo: string) {
     provider: "google",
     options: {
       redirectTo,
-      queryParams: {
-        access_type: "offline",
-        prompt: "consent",
-      },
+      skipBrowserRedirect:true,
+      queryParams:{prompt:"select_account"},
     },
   });
 
@@ -209,44 +207,22 @@ export async function getCurrentUserWithProfile() {
  */
 export async function syncUserProfile(supabaseUser: SupabaseUser) {
   const metadata = supabaseUser.user_metadata;
-  const email = supabaseUser.email!;
-  const name = metadata?.full_name || metadata?.name || null;
-  const avatarUrl = metadata?.avatar_url || null;
+  const email = supabaseUser.email?.trim().toLowerCase();
+  if(!email || !supabaseUser.email_confirmed_at)throw new Error("Verify your email before continuing.");
+  const rawName=metadata?.full_name || metadata?.name;
+  const name=typeof rawName==="string"?rawName.slice(0,100):null;
+  const phone=typeof metadata?.phone==="string"?metadata.phone.slice(0,20):undefined;
+  const avatarUrl = typeof metadata?.avatar_url==="string"?metadata.avatar_url:null;
 
-  // `supabaseId` and `email` are SEPARATE unique constraints on User.
-  //
-  // A customer who signed up with email/password and later signs in with
-  // Google gets a DIFFERENT supabaseId but the SAME email. Upserting on
-  // supabaseId alone takes the `create` branch and violates users_email_key
-  // (P2002) — which used to throw out of the OAuth callback and destroy an
-  // already-established session. That failure was total for those users and
-  // looked "intermittent" across the user base.
-  //
-  // Resolution: the email is the person. If a row already exists for this
-  // email under a different supabaseId, re-point it at the new identity
-  // rather than creating a duplicate — so the customer keeps their orders,
-  // addresses and role.
-  const existingByEmail = await prisma.user.findUnique({ where: { email } });
-
-  if (existingByEmail && existingByEmail.supabaseId !== supabaseUser.id) {
-    if (!supabaseUser.email_confirmed_at || existingByEmail.role === "ADMIN") {
-      throw new Error("Account identity must be verified before linking.");
-    }
-    return prisma.user.update({
-      where: { id: existingByEmail.id },
-      data: {
-        supabaseId: supabaseUser.id,
-        name: name ?? existingByEmail.name,
-        avatarUrl: avatarUrl ?? existingByEmail.avatarUrl,
-        // role is deliberately NOT touched — never downgrade or escalate here.
-      },
-    });
-  }
-
+  // Supabase links verified OAuth identities. Never transfer a profile or
+  // its order history to a different subject on the strength of email alone.
+  const existing=await prisma.user.findUnique({where:{email},select:{supabaseId:true}});
+  if(existing && existing.supabaseId!==supabaseUser.id)throw new Error("Account linking requires review.");
   return prisma.user.upsert({
     where: { supabaseId: supabaseUser.id },
     update: {
       email,
+      phone,
       name: name ?? undefined,
       avatarUrl: avatarUrl ?? undefined,
     },
@@ -254,6 +230,7 @@ export async function syncUserProfile(supabaseUser: SupabaseUser) {
       supabaseId: supabaseUser.id,
       email,
       name,
+      phone,
       avatarUrl,
       role: "CUSTOMER", // All new users start as customers
     },
@@ -274,7 +251,13 @@ export async function isAdmin(supabaseId: string): Promise<boolean> {
     select: { role: true },
   });
 
-  return user?.role === "ADMIN";
+  if(user?.role!=="ADMIN")return false;
+  const client=await createClient();
+  const {data,error}=await client.auth.getClaims();
+  const claims=data?.claims;
+  return !error && claims?.sub===supabaseId && !!claims.amr?.some(entry=>
+    (typeof entry==="string"?entry:entry.method)==="password"
+  );
 }
 
 // ──────────────────────────────────────────────
@@ -307,7 +290,7 @@ export async function requireAuth(redirectPath?: string) {
 export async function requireAdmin() {
   const result = await requireAuth("/admin");
 
-  if (result.profile.role !== "ADMIN") {
+  if (result.profile.role !== "ADMIN" || !await isAdmin(result.supabaseUser.id)) {
     redirect("/?error=unauthorized");
   }
 

@@ -58,6 +58,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Name and slug are required" }, { status: 400 });
   }
 
+  if(!Array.isArray(variants)||!variants.length||variants.some(v=>!v || !Number.isFinite(Number(v.price)) || Number(v.price)<=0 || !Number.isSafeInteger(Number(v.stock)) || Number(v.stock)<0))
+    return NextResponse.json({error:"Check variant prices and stock."},{status:400});
   // Find category by slug
   let categoryId: string | null = null;
   if (categorySlug) {
@@ -159,6 +161,9 @@ export async function DELETE(request: NextRequest) {
   }
 
   const ids = idsParam.split(",");
+
+  const used=await prisma.product.findFirst({where:{id:{in:ids},variants:{some:{OR:[{orderItems:{some:{}}},{comboUsages:{some:{}}}]}}}});
+  if(used) return NextResponse.json({error:"An order or combo uses this product. Unpublish it to preserve its history."},{status:409});
 
   // Delete related records first (variants, order items referencing variants, reviews)
   // Using a transaction for safety

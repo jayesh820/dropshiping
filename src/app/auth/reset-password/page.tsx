@@ -8,12 +8,8 @@
 // The reset link sets up a session via the auth callback, so the user
 // is technically "logged in" by the time they reach this page.
 //
-// LOGIC FROZEN: validation rules, supabase.auth.updateUser,
-// post-success redirect timing.
-// ============================================
-
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useEffect, useRef } from "react";
+import { createClient as createRecoveryClient, type SupabaseClient } from "@supabase/supabase-js";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 
@@ -21,7 +17,40 @@ const inputCls =
   "w-full border border-line-strong bg-surface px-4 py-3 text-base text-paper placeholder:text-faint focus:border-volt focus:outline-none transition-colors";
 
 export default function ResetPasswordPage() {
-  const router = useRouter();
+  const client = useRef<SupabaseClient|null>(null);
+  const [identity,setIdentity]=useState("");
+  const [invalid,setInvalid]=useState(false);
+  useEffect(()=>{
+    if(client.current)return;
+    const params=new URLSearchParams(location.hash.slice(1));
+    if(params.has("error")){
+      history.replaceState(null,"",location.pathname);
+      queueMicrotask(()=>setInvalid(true));
+      return;
+    }
+    // Recovery emails requested outside this browser have no browser PKCE cookie.
+    // Keep this one-time session in memory, separate from any store login.
+    const recovery=params.get("type")==="recovery";
+    if(recovery) history.replaceState(null,"",location.pathname);
+    const authClient=recovery?createRecoveryClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+      {auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false,storageKey:"tryrix-recovery"}}
+    ):createClient();
+    client.current=authClient;
+    async function verify(){
+      if(!authClient)throw new Error();
+      if(recovery){
+        const access_token=params.get("access_token"),refresh_token=params.get("refresh_token");
+        if(!access_token||!refresh_token)throw new Error();
+        const session=await authClient.auth.setSession({access_token,refresh_token});
+        if(session.error)throw session.error;
+      }
+      const {data,error}=await authClient.auth.getUser();
+      if(error || !data.user?.email)throw new Error();
+      setIdentity(data.user.email);
+    }
+    verify().catch(()=>setInvalid(true));
+  },[]);
 
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -45,7 +74,11 @@ export default function ResetPasswordPage() {
     setLoading(true);
 
     try {
-      const supabase = createClient()!;
+      const supabase=client.current;
+      if(!supabase || !identity || (await supabase.auth.getUser()).data.user?.email!==identity) {
+        setInvalid(true);
+        return;
+      }
       const { error: updateError } = await supabase.auth.updateUser({
         password,
       });
@@ -56,20 +89,21 @@ export default function ResetPasswordPage() {
         return;
       }
 
+      await supabase.auth.signOut({scope:"global"});
+      if(supabase!==createClient())await createClient()?.auth.signOut({scope:"local"});
+      setPassword("");
+      setConfirmPassword("");
       setSuccess(true);
       setLoading(false);
-
-      // Redirect to home after a short delay
-      setTimeout(() => {
-        router.push("/");
-        router.refresh();
-      }, 2000);
+      window.setTimeout(()=>window.location.replace("/auth/login"),1500);
     } catch {
       setError("Something went wrong. Please try again.");
       setLoading(false);
     }
   }
 
+  if(invalid)return <p role="alert">This reset link is invalid or expired. <Link className="text-volt" href="/auth/forgot-password">Request another link</Link></p>;
+  if(!identity)return <p role="status">Checking your reset link…</p>;
   if (success) {
     return (
       <div className="py-4 text-center">
@@ -89,7 +123,7 @@ export default function ResetPasswordPage() {
           Password updated!
         </h2>
         <p className="text-sm text-muted">
-          Redirecting you to the homepage...
+          Sign in again with your new password.
         </p>
       </div>
     );
@@ -101,7 +135,7 @@ export default function ResetPasswordPage() {
         New password
       </h2>
       <p className="mb-6 mt-1 text-sm text-muted">
-        Enter your new password below.
+        Choose a new password for {identity}.
       </p>
 
       {error && (

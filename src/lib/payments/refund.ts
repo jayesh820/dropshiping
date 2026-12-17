@@ -1,38 +1,16 @@
-// ============================================
-// Refunds
-// ============================================
-// Phase 7 requirement: "Refund path exists and cannot double-refund."
-//
-// THE DOUBLE-REFUND GUARD
-// `Order.refundedAmount` accumulates. A refund is only allowed while
-// refundedAmount < totalAmount, and the claim is made with a CONDITIONAL
-// update inside a transaction:
-//
-//   updateMany({ where: { id, refundedAmount: <value we read> }, ... })
-//
-// If another request refunded in between, the row no longer matches, zero rows
-// change, and we stop before calling Razorpay. Two simultaneous refund clicks
-// cannot both succeed.
-//
-// ORDER OF OPERATIONS MATTERS
-// We call Razorpay FIRST, then record. If we recorded first and Razorpay
-// failed, the order would show money returned that never left — the customer
-// chases a refund that does not exist. Recording after means the worst case is
-// a real refund we failed to write down, which is visible in the Razorpay
-// dashboard and recoverable. Losing money silently is worse than a bookkeeping
-// gap that is loudly logged.
-//
-// COD ORDERS take the same path minus Razorpay: nothing was captured online,
-// so there is nothing to reverse at the gateway — we only restock and record.
-// ============================================
-
 import "server-only";
 import { prisma } from "@/lib/prisma";
 import { getRazorpay } from "@/lib/razorpay";
 import { restoreStockForOrder } from "@/lib/inventory";
 
 export type RefundOutcome =
-  | { ok: true; refundedAmount: number; totalRefunded: number; refundId: string | null }
+  | {
+      ok: true;
+      pending?: boolean;
+      refundedAmount: number;
+      totalRefunded: number;
+      refundId: string | null;
+    }
   | { ok: false; reason: string };
 
 interface RefundInput {
@@ -58,7 +36,7 @@ export async function refundOrder({
   if (!order) return { ok: false, reason: "Order not found." };
 
   // Nothing was ever taken from the customer.
-  if (order.paymentStatus === "PENDING" && !order.razorpayPaymentId) {
+  if (order.paymentStatus !== "CAPTURED" || !order.razorpayPaymentId) {
     return {
       ok: false,
       reason:
@@ -75,7 +53,7 @@ export async function refundOrder({
 
   const requested = amount ?? remaining;
 
-  if (requested <= 0) {
+  if (!Number.isSafeInteger(requested) || requested <= 0) {
     return { ok: false, reason: "Refund amount must be more than zero." };
   }
   if (requested > remaining) {
@@ -85,194 +63,190 @@ export async function refundOrder({
     };
   }
 
-  // ── Claim the refund BEFORE talking to Razorpay ──
-  // Conditional on refundedAmount still being what we read, so two concurrent
-  // refunds cannot both proceed. We reserve the slot, then call the gateway.
-  const claimed = await prisma.order.updateMany({
-    where: { id: order.id, refundedAmount: alreadyRefunded },
-    data: { refundedAmount: alreadyRefunded + requested },
+  const gateway = getRazorpay();
+  if (!gateway || !order.razorpayOrderId)
+    return { ok: false, reason: "Razorpay is unavailable." };
+  // Keep in-flight requests separate from settled money. An ambiguous timeout
+  // must be reconciled with the provider before initiating another refund.
+  const claim = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM orders WHERE id=${orderId} FOR UPDATE`;
+    const current = await tx.order.findUniqueOrThrow({
+      where: { id: orderId },
+    });
+    if (
+      current.refundedAmount !== alreadyRefunded ||
+      (await tx.auditLog.findFirst({
+        where: { entity: "Order", entityId: orderId, action: "refund.pending" },
+      }))
+    )
+      return null;
+    return tx.auditLog.create({
+      data: {
+        entity: "Order",
+        entityId: orderId,
+        action: "refund.pending",
+        details: {
+          amount: requested,
+          actor: actorEmail ?? null,
+          reason: reason ?? null,
+        },
+      },
+    });
   });
-
-  if (claimed.count === 0) {
+  if (!claim)
     return {
       ok: false,
-      reason: "This order was refunded a moment ago. Refresh to see the latest.",
+      reason:
+        "Refund pending or balance changed. Check Razorpay before retrying.",
     };
-  }
-
-  // ── Reverse at the gateway (online payments only) ──
-  let refundId: string | null = null;
-
-  if (order.razorpayPaymentId) {
-    const razorpay = getRazorpay();
-    if (!razorpay) {
-      // Roll the claim back — we never reached the gateway.
-      await prisma.order.updateMany({
-        where: { id: order.id, refundedAmount: alreadyRefunded + requested },
-        data: { refundedAmount: alreadyRefunded },
-      });
-      return {
-        ok: false,
-        reason: "Razorpay is not configured, so the money cannot be returned automatically.",
-      };
-    }
-
-    try {
-      const refund = await razorpay.payments.refund(order.razorpayPaymentId, {
-        amount: requested,
-        speed: "normal",
-        notes: { orderNumber: order.orderNumber, reason: reason ?? "" },
-      });
-      refundId = refund.id ?? null;
-    } catch (err) {
-      // Gateway refused — release the claim so she can retry.
-      await prisma.order.updateMany({
-        where: { id: order.id, refundedAmount: alreadyRefunded + requested },
-        data: { refundedAmount: alreadyRefunded },
-      });
-      console.error("[Refund] Razorpay refused the refund", {
+  try {
+    const refund = await gateway.payments.refund(order.razorpayPaymentId, {
+      amount: requested,
+      speed: "normal",
+      notes: {
         orderNumber: order.orderNumber,
+        requestId: claim.id,
+        reason: (reason ?? "").slice(0, 200),
+      },
+    });
+    if (
+      !refund.id ||
+      refund.payment_id !== order.razorpayPaymentId ||
+      Number(refund.amount) !== requested
+    )
+      throw new Error("Mismatched refund result");
+    await prisma.auditLog.updateMany({
+      where: { id: claim.id, action: "refund.pending" },
+      data: {
+        action: refund.status === "failed" ? "refund.failed" : "refund.pending",
+        details: {
+          refundId: refund.id,
+          amount: requested,
+          actor: actorEmail ?? null,
+          reason: reason ?? null,
+        },
+      },
+    });
+    if (refund.status === "failed")
+      return { ok: false, reason: "Razorpay declined the refund." };
+    if (refund.status === "processed") {
+      await recordExternalRefund({
+        razorpayOrderId: order.razorpayOrderId,
         razorpayPaymentId: order.razorpayPaymentId,
         amount: requested,
-        error: err,
+        refundId: refund.id,
+        requestId: claim.id,
+        reason,
+      });
+      return {
+        ok: true,
+        refundedAmount: requested,
+        totalRefunded: alreadyRefunded + requested,
+        refundId: refund.id,
+      };
+    }
+    return {
+      ok: true,
+      pending: true,
+      refundedAmount: 0,
+      totalRefunded: alreadyRefunded,
+      refundId: refund.id,
+    };
+  } catch (e) {
+    const status = (e as { statusCode?: number })?.statusCode;
+    if (status && [400, 401, 403, 404, 422].includes(status)) {
+      await prisma.auditLog.updateMany({
+        where: { id: claim.id, action: "refund.pending" },
+        data: { action: "refund.failed" },
       });
       return {
         ok: false,
-        reason:
-          "Razorpay could not process this refund. Check the payment in your Razorpay dashboard and try again.",
+        reason: "Refund rejected. Review gateway settings and payment details.",
       };
     }
+    return {
+      ok: false,
+      reason:
+        "Refund outcome is uncertain. Check Razorpay before taking further action.",
+    };
   }
-
-  const totalRefunded = alreadyRefunded + requested;
-  const isFull = totalRefunded >= order.totalAmount;
-
-  // ── Record + restock ──
-  try {
-    await prisma.$transaction(async (tx) => {
-      await tx.order.update({
-        where: { id: order.id },
-        data: {
-          razorpayRefundId: refundId,
-          refundedAt: new Date(),
-          refundReason: reason ?? null,
-          // Only a FULL refund flips the order out of its fulfilment state — a
-          // partial refund (one item of three) leaves the order live.
-          ...(isFull
-            ? { status: "REFUNDED" as const, paymentStatus: "REFUNDED" as const }
-            : {}),
-        },
-      });
-
-      // Stock comes back only on a full refund. On a partial we cannot tell
-      // WHICH items were returned, so guessing would corrupt her stock counts;
-      // she adjusts those items herself.
-      if (isFull) {
-        await restoreStockForOrder(
-          tx,
-          order.items.map((i) => ({ variantId: i.variantId, quantity: i.quantity }))
-        );
-      }
-    });
-  } catch (err) {
-    // The money HAS been returned. Loud, because the books now disagree.
-    console.error(
-      "[Refund] MONEY REFUNDED BUT NOT FULLY RECORDED — manual reconciliation required.",
-      {
-        orderNumber: order.orderNumber,
-        refundId,
-        amount: requested,
-        error: err,
-      }
-    );
-  }
-
-  console.log("[Refund] Completed", {
-    orderNumber: order.orderNumber,
-    amount: requested,
-    totalRefunded,
-    isFull,
-    refundId,
-    by: actorEmail,
-  });
-
-  return { ok: true, refundedAmount: requested, totalRefunded, refundId };
 }
 
-/**
- * Record a refund that happened OUTSIDE our admin — i.e. the store owner
- * refunded directly in the Razorpay dashboard, and we learned via webhook.
- *
- * Different from refundOrder() in one important way: the money has ALREADY
- * moved. We never call the gateway and we never refuse — refusing would just
- * leave our records wrong. We reconcile to what Razorpay tells us.
- *
- * Idempotent: Razorpay retries webhooks, and `refund.created` +
- * `refund.processed` both fire for the same refund. Recording the same
- * refundId twice is a no-op.
- */
 export async function recordExternalRefund({
   razorpayOrderId,
   razorpayPaymentId,
   refundId,
+  requestId,
+  reason,
   amount,
 }: {
   razorpayOrderId: string;
   razorpayPaymentId: string;
   refundId: string | null;
+  requestId?: string;
+  reason?: string;
   amount: number | null;
 }): Promise<"recorded" | "already_recorded" | "not_found"> {
-  const order = await prisma.order.findFirst({
-    where: { razorpayOrderId },
-    include: { items: { select: { variantId: true, quantity: true } } },
-  });
-
-  if (!order) return "not_found";
-
-  // Same refund id seen before (webhook retry, or created+processed pair).
-  if (refundId && order.razorpayRefundId === refundId) return "already_recorded";
-
-  const requested = amount ?? order.totalAmount - order.refundedAmount;
-  if (requested <= 0) return "already_recorded";
-
-  const totalRefunded = Math.min(
-    order.refundedAmount + requested,
-    order.totalAmount
-  );
-  const isFull = totalRefunded >= order.totalAmount;
-  const wasAlreadyFull = order.refundedAmount >= order.totalAmount;
-
-  await prisma.$transaction(async (tx) => {
+  if (!refundId || !amount || !Number.isSafeInteger(amount) || amount < 1)
+    return "not_found";
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM orders WHERE "razorpayOrderId"=${razorpayOrderId} FOR UPDATE`;
+    const order = await tx.order.findUnique({
+      where: { razorpayOrderId },
+      include: { items: true },
+    });
+    if (!order || order.razorpayPaymentId !== razorpayPaymentId)
+      return "not_found";
+    await tx.auditLog.updateMany({
+      where: {
+        entity: "Order",
+        entityId: order.id,
+        action: "refund.pending",
+        OR: [
+          { details: { path: ["refundId"], equals: refundId } },
+          ...(requestId ? [{ id: requestId }] : []),
+        ],
+      },
+      data: { action: "refund.settled" },
+    });
+    const seen = await tx.auditLog.findFirst({
+      where: {
+        entity: "Order",
+        entityId: order.id,
+        action: "refund.recorded",
+        details: { path: ["refundId"], equals: refundId },
+      },
+    });
+    if (
+      seen ||
+      order.razorpayRefundId === refundId ||
+      order.paymentStatus === "REFUNDED"
+    )
+      return "already_recorded";
+    const refundedAmount = order.refundedAmount + amount;
+    if (refundedAmount > order.totalAmount)
+      throw new Error("Refund requires reconciliation");
+    const full = refundedAmount === order.totalAmount;
     await tx.order.update({
       where: { id: order.id },
       data: {
-        refundedAmount: totalRefunded,
+        refundedAmount,
+        refundReason: reason,
         razorpayRefundId: refundId,
         refundedAt: new Date(),
-        ...(isFull
-          ? { status: "REFUNDED" as const, paymentStatus: "REFUNDED" as const }
-          : {}),
+        ...(full ? { status: "REFUNDED", paymentStatus: "REFUNDED" } : {}),
       },
     });
-
-    // Restock only on the transition INTO fully-refunded, so a retry or a
-    // second partial cannot restock the same order twice.
-    if (isFull && !wasAlreadyFull) {
-      await restoreStockForOrder(
-        tx,
-        order.items.map((i) => ({ variantId: i.variantId, quantity: i.quantity }))
-      );
-    }
+    if (full && order.status !== "CANCELLED")
+      await restoreStockForOrder(tx, order.items);
+    await tx.auditLog.create({
+      data: {
+        entity: "Order",
+        entityId: order.id,
+        action: "refund.recorded",
+        details: { refundId, amount },
+      },
+    });
+    return "recorded";
   });
-
-  console.log("[Refund] Recorded from Razorpay dashboard", {
-    orderNumber: order.orderNumber,
-    razorpayPaymentId,
-    refundId,
-    amount: requested,
-    totalRefunded,
-    isFull,
-  });
-
-  return "recorded";
 }

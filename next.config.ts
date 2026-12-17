@@ -11,6 +11,8 @@ const nextConfig: NextConfig = {
   ],
   images: {
     remotePatterns: [
+      { protocol: "https", hostname: "cf.cjdropshipping.com", pathname: "/**" },
+      { protocol: "https", hostname: "cbu01.alicdn.com", pathname: "/**" },
       {
         // Google OAuth user avatars
         protocol: "https",

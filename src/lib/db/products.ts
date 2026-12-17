@@ -31,6 +31,7 @@ export interface ProductListItem {
     optionLabel: string | null;
     optionValue: string | null;
     optionHex: string | null;
+    fulfillmentType?: string;
     availableStock: number;
     isActive: boolean;
   }[];
@@ -60,6 +61,7 @@ export interface ProductDetail {
     optionHex: string | null;
     price: number;
     compareAtPrice: number | null;
+    fulfillmentType?: string;
     availableStock: number;
     isActive: boolean;
   }[];
@@ -96,6 +98,7 @@ const productListSelect = {
       optionLabel: true,
       optionValue: true,
       optionHex: true,
+      fulfillmentType:true,
       availableStock: true,
       isActive: true,
     },
@@ -164,7 +167,7 @@ const productDetailSelect = {
 // ── Helper: compute derived fields from product ──
 
 export function computeProductMeta(product: ProductListItem) {
-  const activeVariants = product.variants.filter((v) => v.isActive && v.availableStock > 0);
+  const activeVariants = product.variants.filter((v) => v.isActive && (v.fulfillmentType==="PRINT_ON_DEMAND" || v.availableStock > 0));
   const allVariants = product.variants;
 
   // Lowest price across active variants
@@ -190,7 +193,7 @@ export function computeProductMeta(product: ProductListItem) {
   const avgRating = approvedReviews.length > 0
     ? Math.round((approvedReviews.reduce((sum, r) => sum + r.rating, 0) / approvedReviews.length) * 10) / 10
     : 0;
-  const reviewCount = product._count.reviews;
+  const reviewCount = approvedReviews.length;
 
   // Swatches — prefer the generic option axis (jewellery, e.g. "Plating: Gold"),
   // falling back to the legacy colour axis. Null-valued variants are skipped so
@@ -309,6 +312,7 @@ export const searchProducts = cache(async (query: string): Promise<ProductListIt
         { name: { contains: q, mode: "insensitive" } },
         { description: { contains: q, mode: "insensitive" } },
         { tags: { has: q.toLowerCase() } },
+        { variants:{some:{isActive:true,sku:{contains:q,mode:"insensitive"}}} },
         { category: { name: { contains: q, mode: "insensitive" } } },
       ],
     },

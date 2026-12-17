@@ -8,6 +8,7 @@
 // ============================================
 
 import { useState, useEffect } from "react";
+import { addressesRequest,checkoutAddress } from "@/lib/addresses";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -49,6 +50,7 @@ export default function CheckoutPage() {
   const router = useRouter();
   const { items, subtotal, clearCart, isHydrated } = useCart();
   const [step, setStep] = useState<CheckoutStep>("address");
+  const [attempt,setAttempt]=useState("");
   const [placing, setPlacing] = useState(false);
   const [orderCompleted, setOrderCompleted] = useState(false);
 
@@ -66,10 +68,37 @@ export default function CheckoutPage() {
   const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discount: number } | null>(null);
   const [couponError, setCouponError] = useState("");
 
+  useEffect(()=>{
+    const code=new URLSearchParams(window.location.search).get("coupon");
+    if(!code||!subtotal)return;
+    const controller=new AbortController();
+    fetch("/api/coupons/validate",{signal:controller.signal,method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code,subtotal})})
+      .then(r=>r.json()).then(data=>{
+        if(data.error)setCouponError(data.error);
+        else setAppliedCoupon({code:data.code,discount:data.discount});
+      }).catch(()=>{if(!controller.signal.aborted)setCouponError("Could not apply coupon.");});
+    return ()=>controller.abort();
+  },[subtotal]);
+
   // Payment method
   const [paymentMethod, setPaymentMethod] = useState<"razorpay" | "cod">("razorpay");
 
   // Which payment methods the store currently offers (admin-configurable).
+  const [supplier,setSupplier]=useState<"checking"|"local"|"online"|"mixed"|"error">("checking");
+  const cartIds=JSON.stringify(items.map(i=>i.variantId));
+  useEffect(()=>{
+    if(!isHydrated || cartIds==="[]")return;
+    const controller=new AbortController();
+    fetch("/api/cart/validate",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({variantIds:JSON.parse(cartIds)}),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12000)])})
+      .then(r=>r.json()).then(data=>{
+        if(!data.valid?.length || data.removed.length) return setSupplier("error");
+        const count=data.valid.filter((v:{onlineOnly:boolean})=>v.onlineOnly).length;
+        setSupplier(!count?"local":count===data.valid.length?"online":"mixed");
+        if(count)setPaymentMethod("razorpay");
+      }).catch(()=>{if(!controller.signal.aborted)setSupplier("error");});
+    return ()=>controller.abort();
+  },[isHydrated,cartIds]);
   const [methods, setMethods] = useState({ cod: false, online: false });
   const [shippingRules, setShippingRules] = useState({
     freeThreshold: FALLBACK_FREE_SHIPPING,
@@ -91,24 +120,18 @@ export default function CheckoutPage() {
       .catch(() => {});
   }, []);
 
-  // Load saved addresses from localStorage
-  useEffect(() => {
-    queueMicrotask(() => {
-      const stored = localStorage.getItem("tryrix_addresses");
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          setSavedAddresses(parsed);
-          if (parsed.length > 0) setSelectedAddressId(parsed[0].id);
-        } catch { /* ignore */ }
-      }
-    });
-  }, []);
+  const [addressError,setAddressError] = useState("");
+  useEffect(()=>{
+    addressesRequest().then(rows=>{
+      setSavedAddresses(rows.map(checkoutAddress));
+      setSelectedAddressId(rows[0]?.id??"");
+    }).catch(()=>setAddressError("Unable to load saved addresses. Please sign in again."));
+  },[]);
 
   // Redirect to cart if empty (but not after a successful order)
   useEffect(() => {
     if (isHydrated && items.length === 0 && !orderCompleted) {
-      router.push("/cart");
+      router.replace("/cart");
     }
   }, [isHydrated, items.length, router, orderCompleted]);
 
@@ -118,15 +141,15 @@ export default function CheckoutPage() {
   const total = subtotal + shipping - discount;
 
   // ── Address actions ──
-  const saveNewAddress = () => {
-    if (!addressForm.fullName || !addressForm.phone || !addressForm.line1 || !addressForm.city || !addressForm.state || !addressForm.pincode) return;
-    const newAddr: Address = { ...addressForm, id: `addr-${Date.now()}` };
-    const updated = [...savedAddresses, newAddr];
-    setSavedAddresses(updated);
-    setSelectedAddressId(newAddr.id);
-    setShowNewAddress(false);
-    localStorage.setItem("tryrix_addresses", JSON.stringify(updated));
-    setAddressForm({ fullName: "", phone: "", line1: "", line2: "", city: "", state: "", pincode: "" });
+  const saveNewAddress = async () => {
+    try {
+      const rows = await addressesRequest("save",{...addressForm,label:"Home",addressLine1:addressForm.line1,addressLine2:addressForm.line2});
+      setSavedAddresses(rows.map(checkoutAddress));
+      setSelectedAddressId((rows.find(r=>!savedAddresses.some(a=>a.id===r.id))??rows[0]).id);
+      setShowNewAddress(false);
+      setAddressError("");
+      setAddressForm({ fullName:"",phone:"",line1:"",line2:"",city:"",state:"",pincode:"" });
+    } catch { setAddressError("Check the address, mobile number and six-digit PIN code and try again."); }
   };
 
   const selectedAddress = savedAddresses.find((a) => a.id === selectedAddressId);
@@ -166,8 +189,10 @@ export default function CheckoutPage() {
       const script = document.createElement("script");
       script.id = "razorpay-checkout-js";
       script.src = "https://checkout.razorpay.com/v1/checkout.js";
-      script.onload = () => resolve(true);
+      const timeout=window.setTimeout(()=>{script.remove();resolve(false);},15000);
+      script.onload = () => {window.clearTimeout(timeout);resolve(true);};
       script.onerror = () => {
+        window.clearTimeout(timeout);
         script.remove();
         resolve(false);
       };
@@ -177,10 +202,14 @@ export default function CheckoutPage() {
 
   // ── Place order ──
   const placeOrder = async () => {
-    if (!selectedAddress) return;
+    if (!selectedAddress || placing) return;
     setPlacing(true);
 
+    const checkoutId=attempt||crypto.randomUUID();
+    setAttempt(checkoutId);
     const cartPayload = {
+      checkoutId,
+      expectedTotal:total,
       items: items.map((item) => ({
         variantId: item.variantId,
         quantity: item.quantity,
@@ -310,6 +339,7 @@ export default function CheckoutPage() {
     }
   };
 
+  if(!isHydrated) return <p className="p-8 text-center" role="status">Loading checkout…</p>;
   if (items.length === 0 && !orderCompleted) {
     return null; // Will redirect to cart
   }
@@ -433,6 +463,7 @@ export default function CheckoutPage() {
               )}
 
               {/* Add new address */}
+              {addressError && <p role="alert">{addressError}</p>}
               {!showNewAddress ? (
                 <button
                   onClick={() => setShowNewAddress(true)}
@@ -630,7 +661,7 @@ export default function CheckoutPage() {
                 </label>
                 )}
 
-                {methods.cod && (
+                {methods.cod && supplier==="local" && (
                 <label
                   className={`flex cursor-pointer items-center gap-4 border p-4 transition-colors ${
                     paymentMethod === "cod"
@@ -657,8 +688,12 @@ export default function CheckoutPage() {
 
               <div className="flex justify-between pt-4">
                 <Button variant="secondary" size="md" onClick={() => setStep("review")}>← Review</Button>
-                {!methods.cod && !methods.online && <p role="status">No payment method available. Please reload checkout.</p>}
-                <Button size="lg" onClick={placeOrder} loading={placing} disabled={paymentMethod === "cod" ? !methods.cod : !methods.online}>
+                {supplier==="checking" && <p role="status">Checking availability…</p>}
+                {supplier==="error" && <p role="alert">Review your cart and reload checkout.</p>}
+                {supplier==="mixed" && <p role="alert">Please order imported items separately from local products.</p>}
+                {supplier==="online" && <p role="status">Imported items require online payment.</p>}
+                {(!methods.cod || supplier==="online") && !methods.online && <p role="status">Payment is unavailable. Please contact support.</p>}
+                <Button size="lg" onClick={placeOrder} loading={placing} disabled={supplier==="checking" || supplier==="mixed" || supplier==="error" || (paymentMethod === "cod" ? !methods.cod || supplier!=="local" : !methods.online)}>
                   {paymentMethod === "cod" ? "Place Order (COD)" : "Pay & Place Order"}
                 </Button>
               </div>

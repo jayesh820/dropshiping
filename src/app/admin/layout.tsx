@@ -16,7 +16,8 @@
 import Link from "next/link";
 
 import AdminSidebar from "@/components/admin/AdminSidebar";
-import { requireAdmin } from "@/lib/auth";
+import { redirect } from "next/navigation";
+import { signOut,requireAdmin } from "@/lib/auth";
 
 // Auth state is per-request; never statically render this shell.
 export const dynamic = "force-dynamic";
@@ -74,6 +75,14 @@ export default async function AdminLayout({
                 View store ↗
               </Link>
 
+              <form action={async()=>{
+                "use server";
+                const result=await signOut();
+                if(result.success) redirect("/auth/login");
+                throw new Error("Could not sign out. Please retry.");
+              }}>
+                <button className="text-sm text-volt">Sign out</button>
+              </form>
               {/* Profile */}
               <div className="flex items-center gap-2 pl-3 border-l border-line">
                 <div className="text-right hidden sm:block">

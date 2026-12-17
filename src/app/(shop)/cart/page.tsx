@@ -6,8 +6,6 @@
 // Full cart page with item list, quantity editing,
 // coupon input, and order summary.
 //
-// LOGIC FROZEN: CartContext operations, shipping math,
-// and the coupon placeholder are untouched.
 // ============================================
 
 import { useState, useEffect } from "react";
@@ -25,6 +23,7 @@ const FALLBACK_COST = 4900; // ₹49
 
 export default function CartPage() {
   const {
+    isHydrated,
     items,
     subtotal,
     updateQuantity,
@@ -59,17 +58,22 @@ export default function CartPage() {
   } | null>(null);
 
   const shipping = subtotal >= rules.threshold ? 0 : rules.cost;
-  const total = subtotal + shipping;
+  const [discount,setDiscount]=useState({subtotal:0,value:0});
+  const active=couponMessage?.type==="success"&&discount.subtotal===subtotal;
+  const total = subtotal + shipping - (active?discount.value:0);
 
-  const handleApplyCoupon = () => {
-    if (!couponCode.trim()) return;
-    // Placeholder — will connect to coupon service later
-    setCouponMessage({
-      type: "error",
-      text: "Invalid coupon code. Please try again.",
-    });
+  const handleApplyCoupon = async () => {
+    const code=couponCode.trim();
+    if(!code)return;
+    try{
+      const r=await fetch("/api/coupons/validate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code,subtotal})});
+      const data=await r.json();
+      if(!r.ok) throw new Error(data.error);
+      setDiscount({subtotal,value:data.discount});
+      setCouponMessage({type:"success",text:"Applied · save "+formatPrice(data.discount)});
+    }catch(e){setCouponMessage({type:"error",text:e instanceof Error?e.message:"Could not validate coupon"});}
   };
-
+  if(!isHydrated)return <p role="status" className="p-8 text-center">Loading cart…</p>;
   if (items.length === 0) {
     return (
       <div className="mx-auto max-w-7xl px-4">
@@ -358,7 +362,7 @@ export default function CartPage() {
                   Apply
                 </button>
               </div>
-              {couponMessage && (
+              {couponMessage && (active || couponMessage.type==="error") && (
                 <p
                   className={`mt-2 text-xs ${
                     couponMessage.type === "success"
@@ -383,7 +387,7 @@ export default function CartPage() {
             </div>
 
             {/* Checkout */}
-            <Button href="/checkout" size="lg" className="w-full">
+            <Button href={active?"/checkout?coupon="+encodeURIComponent(couponCode.trim()):"/checkout"} size="lg" className="w-full">
               Proceed to Checkout
             </Button>
 
@@ -393,7 +397,7 @@ export default function CartPage() {
               <span aria-hidden="true">·</span>
               <span>Razorpay</span>
               <span aria-hidden="true">·</span>
-              <span>COD Available</span>
+              <span>Payment options at checkout</span>
             </p>
 
             {/* Free shipping progress bar */}

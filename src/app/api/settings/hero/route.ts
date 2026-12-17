@@ -23,6 +23,8 @@ export async function PUT(request: NextRequest) {
 
   const body = await request.json();
 
+  if(body.ctaLink && (typeof body.ctaLink!=="string" || !body.ctaLink.startsWith("/") || body.ctaLink.startsWith("//") || body.ctaLink.includes("\\")))
+    return NextResponse.json({error:"Choose an internal page."},{status:400});
   const config: HeroConfig = {
     desktopImageUrl: body.desktopImageUrl || "",
     mobileImageUrl: body.mobileImageUrl || "",

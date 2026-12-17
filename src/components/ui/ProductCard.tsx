@@ -89,7 +89,7 @@ export default function ProductCard({
         className="product-well relative block aspect-[4/5] overflow-hidden"
         aria-label={name}
       >
-        {!imageError ? (
+        {image && !imageError ? (
           <Image
             src={image}
             alt={name}

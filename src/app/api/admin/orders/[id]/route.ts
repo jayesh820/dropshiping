@@ -7,6 +7,9 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getUser, isAdmin } from "@/lib/auth";
+import { enabled } from "@/lib/cj/client";
+import { restoreStockForOrder } from "@/lib/inventory";
+import { safeTracking } from "@/lib/checkout";
 import { prisma } from "@/lib/prisma";
 import { variantLabel } from "@/lib/utils";
 
@@ -48,6 +51,8 @@ export async function GET(
 
   return NextResponse.json({
     id: order.id,
+    fulfillment:enabled()?await prisma.cjFulfillment.findUnique({where:{orderId:id},select:{remoteId:true,state:true,remoteStatus:true,error:true}}):null,
+    history:await prisma.auditLog.findMany({where:{entity:"Order",entityId:id},orderBy:{createdAt:"desc"},select:{action:true,createdAt:true},take:100}),
     orderNumber: order.orderNumber,
     date: order.createdAt.toISOString(),
     customer: {
@@ -95,7 +100,7 @@ export async function GET(
     refundReason: order.refundReason || "",
     razorpayRefundId: order.razorpayRefundId || "",
     trackingNumber: order.trackingNumber || "",
-    trackingUrl: order.trackingUrl || "",
+    trackingUrl: safeTracking(order.trackingUrl) || "",
     adminNotes: order.adminNote || "",
     shippedAt: order.shippedAt?.toISOString() || null,
     deliveredAt: order.deliveredAt?.toISOString() || null,
@@ -113,9 +118,16 @@ export async function PATCH(
   }
 
   const { id } = await params;
-  const body = await request.json();
+  const body = await request.json().catch(()=>null);
+  if(!body || Object.values(body).some(v=>v!=null && typeof v!=="string"))return NextResponse.json({error:"Invalid request"},{status:400});
   const { status, courierName, trackingNumber, trackingUrl, adminNotes } = body;
 
+  const before = await prisma.order.findUnique({where:{id}});
+  if(!before) return NextResponse.json({error:"Order not found"},{status:404});
+  if(trackingUrl && !safeTracking(trackingUrl)) return NextResponse.json({error:"Enter a valid HTTPS tracking link."},{status:400});
+  if(status && status!==before.status && (status==="PENDING" || ["REFUNDED","CANCELLED"].includes(before.status)||status==="REFUNDED"||
+    (before.razorpayOrderId && before.paymentStatus!=="CAPTURED" && status!=="CANCELLED")))
+    return NextResponse.json({error:"Check payment or use the refund action."},{status:409});
   const updateData: Record<string, unknown> = {};
 
   if (status) {
@@ -138,9 +150,12 @@ export async function PATCH(
     updateData.trackingUrl = trackingUrl?.trim() || null;
   if (adminNotes !== undefined) updateData.adminNote = adminNotes;
 
-  const order = await prisma.order.update({
-    where: { id },
-    data: updateData,
+  const order=await prisma.$transaction(async tx=>{
+    const row=await tx.order.update({where:{id,updatedAt:before.updatedAt},data:updateData});
+    if(status==="CANCELLED" && status!==before.status && (before.paymentStatus==="CAPTURED" || !before.razorpayOrderId))
+      await restoreStockForOrder(tx,await tx.orderItem.findMany({where:{orderId:id}}));
+    if(status && status!==before.status) await tx.auditLog.create({data:{entity:"Order",entityId:id,action:"order."+status,details:{previous:before.status}}});
+    return row;
   });
 
   return NextResponse.json({

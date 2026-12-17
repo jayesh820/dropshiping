@@ -102,7 +102,7 @@ export async function PUT(request: NextRequest) {
   // Only same-site links — an editable field that accepts any URL is an
   // open-redirect waiting to happen.
   const link = body.ctaLink?.trim() || DEFAULT_CAMPAIGN.ctaLink;
-  if (!link.startsWith("/") || link.startsWith("//")) {
+  if (!link.startsWith("/") || link.startsWith("//") || link.includes("\\")) {
     return NextResponse.json(
       { error: "The link must be a page on this site, starting with /" },
       { status: 400 }

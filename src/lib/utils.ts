@@ -114,7 +114,7 @@ export function truncate(text: string, maxLength: number): string {
 export function generateOrderNumber(): string {
   const now = new Date();
   const date = now.toISOString().slice(0, 10).replace(/-/g, "");
-  const rand = Math.floor(1000 + Math.random() * 9000); // always 4 digits
+  const rand = crypto.randomUUID().slice(0,12).replace("-","").toUpperCase();
   return `${BRAND.orderPrefix}-${date}-${rand}`;
 }
 

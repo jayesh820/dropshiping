@@ -1,21 +1,17 @@
-"use client";
-
-// ============================================
-// Order Success Page
-// ============================================
-// Reads ?orderId= (param name frozen). Restyle only.
-// ============================================
-
-import { useSearchParams } from "next/navigation";
-import { Suspense } from "react";
+import { requireAuth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { redirect } from "next/navigation";
 import Link from "next/link";
 import Button from "@/components/ui/Button";
 import { BRAND } from "@/lib/brand";
 
-function OrderSuccessContent() {
-  const searchParams = useSearchParams();
-  const orderId = searchParams.get("orderId") || "UNKNOWN";
-
+export default async function OrderSuccessPage({searchParams}:{searchParams:Promise<{orderId?:string}>}) {
+  const {profile}=await requireAuth("/account/orders");
+  const {orderId}=await searchParams;
+  if(typeof orderId!=="string" || !await prisma.order.findFirst({
+    where:{orderNumber:orderId,userId:profile.id,status:{in:["CONFIRMED","PROCESSING","SHIPPED","DELIVERED"]},
+      OR:[{razorpayOrderId:null},{paymentStatus:"CAPTURED"}]},select:{id:true}
+  })) redirect("/account/orders");
   return (
     <div className="mx-auto max-w-lg px-4 py-16 text-center md:py-24">
       {/* Success mark */}
@@ -110,18 +106,3 @@ function OrderSuccessContent() {
   );
 }
 
-export default function OrderSuccessPage() {
-  return (
-    <Suspense
-      fallback={
-        <div className="mx-auto max-w-lg px-4 py-16 text-center">
-          <p className="text-xs uppercase tracking-[0.25em] text-muted">
-            Loading order details...
-          </p>
-        </div>
-      }
-    >
-      <OrderSuccessContent />
-    </Suspense>
-  );
-}

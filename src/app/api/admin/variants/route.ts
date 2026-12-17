@@ -30,6 +30,7 @@ export async function GET(request: NextRequest) {
       isActive: true,
       // Never offer a combo as a component of another combo.
       product: {
+        NOT: {tags:{has:"CJ"}},
         category: { isCombo: false },
         ...(q
           ? {

@@ -13,14 +13,16 @@
 // and the other is a no-op, so stock can never be deducted twice.
 // ============================================
 
-import { NextRequest, NextResponse } from "next/server";
+import { processOrder } from "@/lib/cj/orders";
+import { enabled } from "@/lib/cj/client";
+import { after, NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUser, syncUserProfile } from "@/lib/auth";
 import { getRazorpay, verifyPaymentSignature } from "@/lib/razorpay";
 import { confirmRazorpayOrder } from "@/lib/payments/confirm";
 
 export async function POST(request: NextRequest) {
-  const body = await request.json();
+  const body = await request.json().catch(()=>null) ?? {};
   const {
     razorpay_order_id,
     razorpay_payment_id,
@@ -104,6 +106,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Payment requires review." }, { status: 409 });
     }
 
+    if(enabled() && result.status==="confirmed") after(()=>processOrder(result.orderId));
     // "already_processed" is a SUCCESS for the customer: the webhook got there
     // first. Show them their confirmed order, not a scary error.
     return NextResponse.json({

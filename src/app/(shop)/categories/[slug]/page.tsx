@@ -7,7 +7,7 @@
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { getProductsByCategory, computeProductMeta, getUniqueSizes } from "@/lib/db/products";
-import { getCategoryBySlug, getCategories } from "@/lib/db/categories";
+import { getCategoryBySlug } from "@/lib/db/categories";
 import CategoryClient from "./CategoryClient";
 import { BRAND } from "@/lib/brand";
 
@@ -26,10 +26,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   };
 }
 
-export async function generateStaticParams() {
-  const categories = await getCategories();
-  return categories.map((c) => ({ slug: c.slug }));
-}
+export const dynamic = "force-dynamic";
 
 export default async function CategoryPage({ params }: Props) {
   const { slug } = await params;

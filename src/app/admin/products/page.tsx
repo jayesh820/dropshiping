@@ -80,7 +80,8 @@ export default function AdminProductsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ids, action }),
       });
-      if (res.ok) {
+      if (!res.ok) window.alert("Publication change failed.");
+      else {
         setAllProducts((prev) =>
           prev.map((p) =>
             ids.includes(p.id) ? { ...p, isPublished: action === "publish" } : p
@@ -88,7 +89,7 @@ export default function AdminProductsPage() {
         );
         setSelectedIds(new Set());
       }
-    } catch { /* ignore */ }
+    } catch { window.alert("Product changes could not be saved."); }
   };
 
   const bulkDelete = async () => {
@@ -101,8 +102,8 @@ export default function AdminProductsPage() {
       if (res.ok) {
         setAllProducts((prev) => prev.filter((p) => !ids.includes(p.id)));
         setSelectedIds(new Set());
-      }
-    } catch { /* ignore */ }
+      } else window.alert((await res.json()).error || "Could not delete product.");
+    } catch { window.alert("Product changes could not be saved."); }
   };
 
   if (loading) {

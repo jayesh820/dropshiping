@@ -31,6 +31,7 @@ export async function createClient() {
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
+      cookieOptions:{sameSite:"lax",secure:process.env.NEXT_PUBLIC_APP_URL?.startsWith("https://")??false},
       cookies: {
         getAll() {
           return cookieStore.getAll();

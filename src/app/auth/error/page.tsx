@@ -9,6 +9,13 @@ import Link from "next/link";
 
 // Each reason says what the customer can DO, not just that something failed.
 const ERROR_MESSAGES: Record<string, string> = {
+  access_denied:"Google sign-in was cancelled or access was denied. Try again with the intended account.",
+  invalid_client:"The store's Google client credentials need to be checked.",
+  unauthorized_client:"This Google client is not authorized for the requested sign-in flow.",
+  invalid_grant:"This sign-in code expired or has already been used. Start again.",
+  redirect_uri_mismatch:"The store's Google redirect address needs to be corrected.",
+  profile_failed:"Your identity was verified, but the store could not link the profile. Contact support before creating another account.",
+  session_missing:"Your session could not be verified. Enable cookies and sign in again.",
   callback_failed:
     "We couldn't complete the sign-in. The link may have expired or been used already.",
   confirmation_failed:
@@ -27,7 +34,7 @@ export default async function AuthErrorPage({
 }: {
   searchParams: Promise<{ reason?: string; detail?: string }>;
 }) {
-  const { reason, detail } = await searchParams;
+  const { reason } = await searchParams;
   const message = ERROR_MESSAGES[reason || ""] || ERROR_MESSAGES.default;
 
   return (
@@ -55,10 +62,9 @@ export default async function AuthErrorPage({
 
       {/* Reference shown so a customer contacting support can quote it, and so
           the cause is visible rather than a silent failure. */}
-      {(reason || detail) && (
+      {reason && (
         <p className="mb-6 font-mono text-[11px] text-faint">
           Reference: {reason || "unknown"}
-          {detail ? ` — ${detail}` : ""}
         </p>
       )}
 

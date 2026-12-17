@@ -19,8 +19,10 @@
 // ============================================
 
 import "server-only";
+import { enabled } from "@/lib/cj/client";
+import { enqueue } from "@/lib/cj/orders";
 import { prisma } from "@/lib/prisma";
-import { applyStockForOrder } from "@/lib/inventory";
+import { applyStockForOrder,expandComboComponents } from "@/lib/inventory";
 import { sendOrderEmails } from "@/lib/notifications/orderEmails";
 import { variantLabel } from "@/lib/utils";
 
@@ -114,12 +116,22 @@ export async function confirmRazorpayOrder({
       };
     }
 
+    // Preserve a captured payment even if a late callback arrives after the hold.
+    await tx.auditLog.create({data:{entity:"Order",entityId:order.id,action:"payment.captured",details:{source}}});
     // Everything below runs EXACTLY ONCE per order, guarded by the claim above.
     await applyStockForOrder(
       tx,
       order.items.map((i) => ({ variantId: i.variantId, quantity: i.quantity }))
     );
 
+    const parts=await expandComboComponents(tx,order.items);
+    const short=await tx.productVariant.findFirst({where:{
+      id:{in:parts.map(p=>p.variantId)},fulfillmentType:"STOCKED",availableStock:{lt:0}
+    }});
+    if(short){
+      await tx.auditLog.create({data:{entity:"Order",entityId:order.id,action:"stock.review"}});
+      if(enabled())await tx.cjFulfillment.updateMany({where:{orderId:order.id},data:{state:"REVIEW",error:"Stock changed after checkout. Confirm availability before retrying."}});
+    }else await enqueue(tx,order.id);
     if (order.couponId) {
       await tx.coupon.update({
         where: { id: order.couponId },

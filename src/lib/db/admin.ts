@@ -12,9 +12,10 @@ import { cache } from "react";
 // ── Dashboard Stats ──
 
 export const getDashboardStats = cache(async () => {
-  const now = new Date();
-  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+  const offset=330*60000;
+  const now=new Date(Date.now()+offset);
+  const startOfDay=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate())-offset);
+  const startOfMonth=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1)-offset);
 
   const [
     totalProducts,
@@ -25,11 +26,13 @@ export const getDashboardStats = cache(async () => {
     pendingReviews,
     lowStockVariants,
     revenueMonth,
+    lifetime,
+    revenueDays,
     recentOrders,
     topProducts,
     orderStatusCounts,
   ] = await Promise.all([
-    prisma.product.count({ where: { isPublished: true } }),
+    prisma.product.count(),
     prisma.order.count(),
     prisma.order.count({ where: { createdAt: { gte: startOfDay } } }),
     prisma.order.count({ where: { createdAt: { gte: startOfMonth } } }),
@@ -39,9 +42,17 @@ export const getDashboardStats = cache(async () => {
       where: { isActive: true, availableStock: { lte: 5 }, fulfillmentType: "STOCKED" },
     }),
     prisma.order.aggregate({
-      where: { createdAt: { gte: startOfMonth }, status: { not: "CANCELLED" } },
-      _sum: { totalAmount: true },
+      where: { createdAt: { gte: startOfMonth }, paymentStatus: "CAPTURED" },
+      _sum: { totalAmount: true, refundedAmount:true }, _count:true,
     }),
+    prisma.order.aggregate({
+      where: { paymentStatus:"CAPTURED" }, _sum:{ totalAmount:true, refundedAmount:true },
+    }),
+    prisma.$queryRaw<{day:string;revenue:number}[]>`
+      SELECT to_char("createdAt" + interval '5 hours 30 minutes','DD Mon') AS day,
+        sum("totalAmount" - "refundedAmount")::float8 AS revenue FROM orders
+      WHERE "paymentStatus"='CAPTURED' AND "createdAt">=${startOfMonth}
+      GROUP BY 1 ORDER BY min("createdAt")`,
     prisma.order.findMany({
       take: 5,
       orderBy: { createdAt: "desc" },
@@ -55,6 +66,7 @@ export const getDashboardStats = cache(async () => {
     }),
     prisma.orderItem.groupBy({
       by: ["productName"],
+      where:{order:{paymentStatus:"CAPTURED"}},
       _sum: { quantity: true, totalPrice: true },
       orderBy: { _sum: { quantity: "desc" } },
       take: 5,
@@ -65,9 +77,8 @@ export const getDashboardStats = cache(async () => {
     }),
   ]);
 
-  const avgOrderValue = ordersMonth > 0
-    ? Math.round((revenueMonth._sum.totalAmount || 0) / ordersMonth)
-    : 0;
+  const net = (s: typeof lifetime._sum) => (s.totalAmount ?? 0) - (s.refundedAmount ?? 0);
+  const avgOrderValue = revenueMonth._count ? Math.round(net(revenueMonth._sum) / revenueMonth._count) : 0;
 
   return {
     totalProducts,
@@ -77,7 +88,9 @@ export const getDashboardStats = cache(async () => {
     totalCustomers,
     pendingReviews,
     lowStockVariants,
-    revenueMonth: revenueMonth._sum.totalAmount || 0,
+    revenueMonth: net(revenueMonth._sum),
+    totalRevenue: net(lifetime._sum),
+    revenueDays,
     avgOrderValue,
     recentOrders: recentOrders.map((o) => ({
       ...o,

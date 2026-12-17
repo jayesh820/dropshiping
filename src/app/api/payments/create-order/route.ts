@@ -6,24 +6,28 @@
 //
 // Flow:
 // 1. Client sends cart items + address → this route
-// 2. We create a DB order (status: PENDING, payment: PENDING)
-// 3. We create a Razorpay order with the same amount
+// 2. Create a Razorpay order with the server-calculated amount.
+// 3. Save a pending order and its fulfillment snapshot.
 // 4. Return razorpayOrderId to the client → opens checkout popup
 // ============================================
 
 import { NextRequest, NextResponse } from "next/server";
+import { quoteCoupon } from "@/lib/coupons";
+import { validAddress } from "@/lib/checkout";
+import { prepareCheckout } from "@/lib/cj/orders";
+import { issue } from "@/lib/cj/client";
 import { prisma } from "@/lib/prisma";
 import { getStoreSettings } from "@/app/api/settings/store/route";
-import { generateOrderNumber } from "@/lib/utils";
+import { checkoutNumber, canAllocate } from "@/lib/orders/checkout";
 import { getUser, syncUserProfile } from "@/lib/auth";
 import { getRazorpay } from "@/lib/razorpay";
 
 export async function POST(request: NextRequest) {
-  const body = await request.json();
+  const body = (await request.json().catch(() => null)) ?? {};
   const {
-    items,       // Array of { variantId, quantity }
-    address,     // Shipping address object
-    couponCode,  // Optional coupon code
+    items, // Array of { variantId, quantity }
+    address, // Shipping address object
+    couponCode, // Optional coupon code
   } = body;
 
   // ── Validate inputs ──
@@ -31,23 +35,48 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Cart is empty" }, { status: 400 });
   }
 
-  if (items.some(item => !item || typeof item.variantId !== "string" || !Number.isSafeInteger(item.quantity) || item.quantity < 1)) {
-    return NextResponse.json({ error: "Invalid cart item or quantity" }, { status: 400 });
+  if (
+    items.length > 100 ||
+    items.some(
+      (item) =>
+        !item ||
+        typeof item.variantId !== "string" ||
+        !Number.isSafeInteger(item.quantity) ||
+        item.quantity < 1 ||
+        item.quantity > 999,
+    )
+  ) {
+    return NextResponse.json(
+      { error: "Invalid cart item or quantity" },
+      { status: 400 },
+    );
   }
 
-  if (!address || !address.fullName || !address.phone || !address.line1 || !address.city || !address.state || !address.pincode) {
-    return NextResponse.json({ error: "Complete address is required" }, { status: 400 });
+  if (
+    !validAddress(address) ||
+    (couponCode != null && typeof couponCode !== "string")
+  ) {
+    return NextResponse.json(
+      { error: "Enter a valid address, mobile number and six-digit PIN code" },
+      { status: 400 },
+    );
   }
 
   // ── Auth check ──
   const supabaseUser = await getUser();
   if (!supabaseUser) {
-    return NextResponse.json({ error: "Please log in to place an order" }, { status: 401 });
+    return NextResponse.json(
+      { error: "Please log in to place an order" },
+      { status: 401 },
+    );
   }
 
   const storeSettings = await getStoreSettings();
   if (!storeSettings.onlinePaymentEnabled) {
-    return NextResponse.json({ error: "Online payments are unavailable." }, { status: 503 });
+    return NextResponse.json(
+      { error: "Online payments are unavailable." },
+      { status: 503 },
+    );
   }
   const profile = await syncUserProfile(supabaseUser);
   const userId = profile.id;
@@ -55,7 +84,11 @@ export async function POST(request: NextRequest) {
   // ── Fetch variants with product details ──
   const variantIds = items.map((i: { variantId: string }) => i.variantId);
   const variants = await prisma.productVariant.findMany({
-    where: { id: { in: variantIds }, isActive: true, product: { isPublished: true } },
+    where: {
+      id: { in: variantIds },
+      isActive: true,
+      product: { isPublished: true },
+    },
     include: {
       product: {
         select: { id: true, name: true, slug: true, images: true },
@@ -64,83 +97,119 @@ export async function POST(request: NextRequest) {
   });
 
   if (variants.length !== variantIds.length) {
-    return NextResponse.json({ error: "Some items are no longer available" }, { status: 400 });
+    return NextResponse.json(
+      { error: "Some items are no longer available" },
+      { status: 400 },
+    );
   }
 
   // ── Build order items with price snapshot ──
-  const orderItems = items.map((item: { variantId: string; quantity: number }) => {
-    const variant = variants.find((v) => v.id === item.variantId)!;
-    return {
-      variantId: variant.id,
-      productName: variant.product.name,
-      variantSize: variant.size,
-      variantColor: variant.color,
-      variantOption: variant.optionValue
-        ? `${variant.optionLabel ?? "Option"}: ${variant.optionValue}`
-        : null,
-      sku: variant.sku,
-      fulfillmentType: variant.fulfillmentType,
-      quantity: item.quantity,
-      unitPrice: variant.price,
-      totalPrice: variant.price * item.quantity,
-    };
-  });
+  let fulfillment;
+  try {
+    fulfillment = await prepareCheckout(items, address.pincode, false);
+  } catch (e) {
+    return NextResponse.json({ error: issue(e) }, { status: 409 });
+  }
+
+  const orderItems = items.map(
+    (item: { variantId: string; quantity: number }) => {
+      const variant = variants.find((v) => v.id === item.variantId)!;
+      return {
+        variantId: variant.id,
+        productName: variant.product.name,
+        variantSize: variant.size,
+        variantColor: variant.color,
+        variantOption: variant.optionValue
+          ? `${variant.optionLabel ?? "Option"}: ${variant.optionValue}`
+          : null,
+        sku: variant.sku,
+        fulfillmentType: variant.fulfillmentType,
+        quantity: item.quantity,
+        unitPrice: variant.price,
+        totalPrice: variant.price * item.quantity,
+      };
+    },
+  );
 
   // ── Calculate totals ──
   const subtotal = orderItems.reduce(
     (sum: number, i: { totalPrice: number }) => sum + i.totalPrice,
-    0
+    0,
   );
 
   // Same admin-configurable rules as the COD path — if these two diverged the
   // customer would be charged a different total than the one displayed.
   const shippingAmount =
-    subtotal >= storeSettings.freeShippingThreshold ? 0 : storeSettings.shippingCost;
+    subtotal >= storeSettings.freeShippingThreshold
+      ? 0
+      : storeSettings.shippingCost;
 
   // ── Apply coupon if provided ──
-  let discountAmount = 0;
-  let couponId: string | null = null;
-  let couponCodeSnapshot: string | null = null;
-
-  if (couponCode) {
-    const coupon = await prisma.coupon.findUnique({
-      where: { code: couponCode.toUpperCase() },
-    });
-
-    if (coupon && coupon.isActive && coupon.usageCount < (coupon.usageLimit || Infinity)) {
-      const now = new Date();
-      const notExpired = !coupon.expiresAt || coupon.expiresAt > now;
-      const started = !coupon.startsAt || coupon.startsAt <= now;
-      const meetsMin = !coupon.minOrderAmount || subtotal >= coupon.minOrderAmount;
-
-      if (notExpired && started && meetsMin) {
-        if (coupon.type === "PERCENTAGE") {
-          discountAmount = Math.floor(subtotal * (coupon.value / 100));
-          if (coupon.maxDiscount) {
-            discountAmount = Math.min(discountAmount, coupon.maxDiscount);
-          }
-        } else {
-          discountAmount = coupon.value;
-        }
-        couponId = coupon.id;
-        couponCodeSnapshot = coupon.code;
-      }
-    }
-  }
-
-  discountAmount = Math.min(discountAmount, subtotal);
+  const coupon = couponCode
+    ? await quoteCoupon(couponCode, subtotal, userId)
+    : null;
+  if (couponCode && !coupon)
+    return NextResponse.json(
+      { error: "Coupon unavailable. Review your cart." },
+      { status: 409 },
+    );
+  const discountAmount = coupon?.discount ?? 0;
+  const couponId = coupon?.id ?? null;
+  const couponCodeSnapshot = coupon?.code ?? null;
   const totalAmount = subtotal + shippingAmount - discountAmount;
-  if (!Number.isSafeInteger(totalAmount) || totalAmount < 0 || totalAmount > 2147483647) {
+  if (body.expectedTotal !== undefined && body.expectedTotal !== totalAmount)
+    return NextResponse.json(
+      { error: "The price changed. Reload your cart before paying." },
+      { status: 409 },
+    );
+  if (
+    !Number.isSafeInteger(totalAmount) ||
+    totalAmount < 100 ||
+    totalAmount > 2147483647
+  ) {
     return NextResponse.json({ error: "Invalid order total" }, { status: 400 });
   }
 
-  // ── Generate order number ──
-  // Shared helper — avoids two divergent implementations (and the
-  // 1-3 digit suffix the inline version could produce).
-  const orderNumber = generateOrderNumber();
+  const orderNumber = checkoutNumber(body.checkoutId, [
+    userId,
+    "online",
+    orderItems,
+    address,
+    couponId,
+    totalAmount,
+  ]);
+  const prior = await prisma.order.findUnique({ where: { orderNumber } });
+  if (prior) {
+    if (
+      prior.userId !== userId ||
+      prior.status !== "PENDING" ||
+      Date.now() - prior.createdAt.getTime() > 900000
+    )
+      return NextResponse.json(
+        { error: "Check order history before starting a new checkout." },
+        { status: 409 },
+      );
+    return NextResponse.json({
+      orderId: prior.id,
+      orderNumber,
+      amount: prior.totalAmount,
+      currency: "INR",
+      razorpayKeyId: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
+      razorpayOrderId: prior.razorpayOrderId,
+      customerName: address.fullName,
+      customerEmail: profile.email,
+      customerPhone: address.phone,
+    });
+  }
 
   // ── Format address ──
-  const fullAddress = [address.line1, address.line2, address.city, address.state, address.pincode]
+  const fullAddress = [
+    address.line1,
+    address.line2,
+    address.city,
+    address.state,
+    address.pincode,
+  ]
     .filter(Boolean)
     .join(", ");
 
@@ -149,7 +218,7 @@ export async function POST(request: NextRequest) {
   if (!razorpay) {
     return NextResponse.json(
       { error: "Payment gateway not configured. Please try COD." },
-      { status: 503 }
+      { status: 503 },
     );
   }
 
@@ -164,54 +233,76 @@ export async function POST(request: NextRequest) {
         userId,
       },
     });
-  } catch (err) {
-    console.error("[Razorpay] Order creation failed:", err);
+  } catch {
+    console.error("[Razorpay] Order creation failed");
     return NextResponse.json(
       { error: "Payment gateway error. Please try again." },
-      { status: 502 }
+      { status: 502 },
     );
   }
 
   // ── Create DB order (PENDING status until payment verified) ──
-  const order = await prisma.$transaction(async (tx) => {
-    const newOrder = await tx.order.create({
-      data: {
-        orderNumber,
-        userId,
-        status: "PENDING",
-        paymentStatus: "PENDING",
-        razorpayOrderId: razorpayOrder.id,
-        subtotal,
-        shippingAmount,
-        discountAmount,
-        totalAmount,
-        couponId,
-        couponCode: couponCodeSnapshot,
-        shippingName: address.fullName,
-        shippingPhone: address.phone,
-        shippingAddress: fullAddress,
-        shippingCity: address.city,
-        shippingState: address.state,
-        shippingPincode: address.pincode,
-        items: {
-          create: orderItems.map((item) => ({
-            variant: { connect: { id: item.variantId } },
-            productName: item.productName,
-            variantSize: item.variantSize,
-            variantColor: item.variantColor,
-            variantOption: item.variantOption,
-            sku: item.sku,
-            fulfillmentType: item.fulfillmentType,
-            quantity: item.quantity,
-            unitPrice: item.unitPrice,
-            totalPrice: item.totalPrice,
-          })),
+  const order = await prisma
+    .$transaction(async (tx) => {
+      if (!(await canAllocate(tx, items, couponId, userId))) return null;
+      const newOrder = await tx.order.create({
+        data: {
+          orderNumber,
+          userId,
+          fulfillment,
+          status: "PENDING",
+          paymentStatus: "PENDING",
+          razorpayOrderId: razorpayOrder.id,
+          subtotal,
+          shippingAmount,
+          discountAmount,
+          totalAmount,
+          couponId,
+          couponCode: couponCodeSnapshot,
+          shippingName: address.fullName,
+          shippingPhone: address.phone,
+          shippingAddress: fullAddress,
+          shippingCity: address.city,
+          shippingState: address.state,
+          shippingPincode: address.pincode,
+          items: {
+            create: orderItems.map((item) => ({
+              variant: { connect: { id: item.variantId } },
+              productName: item.productName,
+              variantSize: item.variantSize,
+              variantColor: item.variantColor,
+              variantOption: item.variantOption,
+              sku: item.sku,
+              fulfillmentType: item.fulfillmentType,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+              totalPrice: item.totalPrice,
+            })),
+          },
         },
-      },
-    });
+      });
 
-    return newOrder;
-  });
+      await tx.auditLog.create({
+        data: {
+          action: "order.PENDING",
+          entity: "Order",
+          entityId: newOrder.id,
+        },
+      });
+      return newOrder;
+    })
+    .catch((e) => {
+      if (e?.code === "P2002") return null;
+      throw e;
+    });
+  if (!order)
+    return NextResponse.json(
+      {
+        error:
+          "Stock or coupon is reserved, or checkout already started. Check your orders.",
+      },
+      { status: 409 },
+    );
 
   // ── Return Razorpay order details for client popup ──
   return NextResponse.json({

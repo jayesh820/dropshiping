@@ -46,13 +46,8 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
 
 /** Read settings server-side (used by checkout and the order APIs). */
 export async function getStoreSettings(): Promise<StoreSettings> {
-  let settings = DEFAULT_STORE_SETTINGS;
-  try {
-    const row = await prisma.siteSetting.findUnique({ where: { key: SETTING_KEY } });
-    if (row) settings = { ...DEFAULT_STORE_SETTINGS, ...JSON.parse(row.value) };
-  } catch {
-    // Never let a malformed value break checkout.
-  }
+  const row=await prisma.siteSetting.findUnique({where:{key:SETTING_KEY}});
+  const settings:StoreSettings=row?{...DEFAULT_STORE_SETTINGS,...JSON.parse(row.value)}:DEFAULT_STORE_SETTINGS;
   return { ...settings, onlinePaymentEnabled: settings.onlinePaymentEnabled && isRazorpayConfigured() };
 }
 
@@ -66,7 +61,11 @@ export async function PUT(request: NextRequest) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const body = (await request.json()) as Partial<StoreSettings>;
+  const body = (await request.json().catch(()=>null)) as Partial<StoreSettings>;
+  if(!body || typeof body.codEnabled!=="boolean" || typeof body.onlinePaymentEnabled!=="boolean" ||
+    (body.supportEmail && (typeof body.supportEmail!=="string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.supportEmail))) ||
+    (body.supportPhone && typeof body.supportPhone!=="string"))
+    return NextResponse.json({error:"Check store settings and support email."},{status:400});
 
   const codEnabled = Boolean(body.codEnabled);
   const onlinePaymentEnabled = Boolean(body.onlinePaymentEnabled);

@@ -20,13 +20,13 @@ export function createClient(): SupabaseClient | null {
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   // Return null if Supabase is not configured yet (dev setup phase)
-  if (!url || !anonKey) {
+  if (typeof window === "undefined" || !url || !anonKey) {
     return null;
   }
 
   // Reuse the same client instance to avoid creating multiple GoTrue clients
   if (!cachedClient) {
-    cachedClient = createBrowserClient(url, anonKey);
+    cachedClient = createBrowserClient(url, anonKey,{cookieOptions:{sameSite:"lax",secure:window.location.protocol==="https:"}});
   }
 
   return cachedClient;

@@ -91,16 +91,16 @@ export async function POST(request: NextRequest) {
   const body = await request.json();
   const { variantId, quantity = 1 } = body;
 
-  if (!variantId) {
+  if (typeof variantId!=="string" || !variantId || !Number.isSafeInteger(quantity) || quantity<1) {
     return NextResponse.json({ error: "variantId is required" }, { status: 400 });
   }
 
   // Verify variant exists and is active
   const variant = await prisma.productVariant.findUnique({
-    where: { id: variantId },
+    where: { id: variantId, product:{isPublished:true} },
   });
 
-  if (!variant || !variant.isActive) {
+  if (!variant || !variant.isActive || (variant.fulfillmentType==="STOCKED" && variant.availableStock<quantity)) {
     return NextResponse.json({ error: "Variant not found or unavailable" }, { status: 404 });
   }
 

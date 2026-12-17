@@ -23,7 +23,8 @@ export async function POST(
   }
 
   const { id } = await params;
-  const body = await request.json().catch(() => ({}));
+  const body = await request.json().catch(() => null);
+  if(!body || typeof body!=="object" || Array.isArray(body) || !("reason" in body || "amount" in body))return NextResponse.json({error:"Invalid refund request"},{status:400});
 
   const amount =
     body.amount === undefined || body.amount === null

@@ -5,11 +5,7 @@
 // ============================================
 // Shows user profile info with edit capability.
 //
-// LOGIC FROZEN: Supabase auth fetch, localStorage
-// overrides (tryrix_profile / tryrix_orders /
-// tryrix_addresses), save/cancel handlers.
-// ============================================
-
+import { addressesRequest } from "@/lib/addresses";
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import Button from "@/components/ui/Button";
@@ -49,21 +45,8 @@ export default function AccountProfilePage() {
         const createdDate = new Date(user.created_at);
         const memberSince = createdDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
 
-        // Check localStorage for any saved profile overrides (phone, name edits)
-        let phone = user.user_metadata?.phone || "";
-        let name = displayName;
-        const storedProfile = localStorage.getItem("tryrix_profile");
-        if (storedProfile) {
-          try {
-            const parsed = JSON.parse(storedProfile);
-            if (parsed.phone) phone = parsed.phone;
-            // NOTE: a literal, not BRAND.name, on purpose — this compares against a
-            // value already written into customers' localStorage. Deriving it from
-            // BRAND would stop matching the moment the store is renamed.
-            if (parsed.name && parsed.name !== "Tryrix Customer") name = parsed.name;
-          } catch { /* ignore */ }
-        }
-
+        const phone = user.user_metadata?.phone || "";
+        const name = displayName;
         const profileData = {
           name,
           email: user.email || "",
@@ -74,25 +57,19 @@ export default function AccountProfilePage() {
         setFormData(profileData);
       }
 
-      // Count orders from localStorage
-      const storedOrders = localStorage.getItem("tryrix_orders");
-      if (storedOrders) {
-        try { setOrderCount(JSON.parse(storedOrders).length); } catch { /* ignore */ }
-      }
-      // Count addresses from localStorage
-      const storedAddresses = localStorage.getItem("tryrix_addresses");
-      if (storedAddresses) {
-        try { setAddressCount(JSON.parse(storedAddresses).length); } catch { /* ignore */ }
-      }
-      setMounted(true);
+      const [orders,addresses]=await Promise.all([fetch("/api/orders/my").then(r=>r.json()),addressesRequest()]);
+      setOrderCount(orders.orders.length);
+      setAddressCount(addresses.length);
     };
+    loadProfile().catch(()=>addToast("Could not load account details")).finally(()=>setMounted(true));
+  }, [addToast]);
 
-    loadProfile();
-  }, []);
-
-  const handleSave = () => {
+  const handleSave = async () => {
+    const client=createClient();
+    if (!client || !formData.name.trim()) return addToast("Enter a name and sign in to save");
+    const result=await client.auth.updateUser({data:{full_name:formData.name.trim(),phone:formData.phone}}).catch(()=>null);
+    if(!result || result.error) return addToast("Could not update profile");
     setProfile(formData);
-    localStorage.setItem("tryrix_profile", JSON.stringify(formData));
     setIsEditing(false);
     addToast("Profile updated successfully");
   };
@@ -194,7 +171,7 @@ export default function AccountProfilePage() {
         )}
       </section>
 
-      {/* Quick Stats - live from localStorage */}
+      {/* Quick Stats */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <StatCard label="Orders" value={String(orderCount)} href="/account/orders" />
         <StatCard label="Wishlist" value={String(wishlistItems.length)} href="/account/wishlist" />

@@ -1,62 +1,27 @@
-// ============================================
-// Coupon Validation API
-// ============================================
-// POST → Validate a coupon code against the DB
-// ============================================
-
-import { NextRequest, NextResponse } from "next/server";
+import { quoteCoupon } from "@/lib/coupons";
+import { getUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
-export async function POST(request: NextRequest) {
-  const body = await request.json();
-  const { code, subtotal } = body;
-
-  if (!code) {
-    return NextResponse.json({ error: "Coupon code is required" }, { status: 400 });
-  }
-
-  const coupon = await prisma.coupon.findUnique({
-    where: { code: code.toUpperCase() },
+export async function POST(request: Request) {
+  const { code, subtotal } = (await request.json().catch(() => null)) ?? {};
+  if (typeof code !== "string" || !Number.isSafeInteger(subtotal))
+    return Response.json({ error: "Invalid coupon request" }, { status: 400 });
+  const user = await getUser();
+  const profile = user
+    ? await prisma.user.findUnique({
+        where: { supabaseId: user.id },
+        select: { id: true },
+      })
+    : null;
+  const result = await quoteCoupon(code, subtotal, profile?.id);
+  if (!result)
+    return Response.json(
+      { error: "Coupon unavailable for this cart or account." },
+      { status: 400 },
+    );
+  return Response.json({
+    code: result.code,
+    discount: result.discount,
+    description: result.description,
   });
-
-  if (!coupon || !coupon.isActive) {
-    return NextResponse.json({ error: "Invalid coupon code" }, { status: 400 });
-  }
-
-  // Check usage limit
-  if (coupon.usageLimit && coupon.usageCount >= coupon.usageLimit) {
-    return NextResponse.json({ error: "This coupon has been fully redeemed" }, { status: 400 });
-  }
-
-  // Check dates
-  const now = new Date();
-  if (coupon.startsAt && coupon.startsAt > now) {
-    return NextResponse.json({ error: "This coupon is not yet active" }, { status: 400 });
-  }
-  if (coupon.expiresAt && coupon.expiresAt < now) {
-    return NextResponse.json({ error: "This coupon has expired" }, { status: 400 });
-  }
-
-  // Check minimum order
-  if (coupon.minOrderAmount && subtotal < coupon.minOrderAmount) {
-    const minDisplay = `₹${(coupon.minOrderAmount / 100).toLocaleString("en-IN")}`;
-    return NextResponse.json({ error: `Minimum order ${minDisplay} required for this coupon` }, { status: 400 });
-  }
-
-  // Calculate discount
-  let discount = 0;
-  if (coupon.type === "PERCENTAGE") {
-    discount = Math.floor(subtotal * (coupon.value / 100));
-    if (coupon.maxDiscount) {
-      discount = Math.min(discount, coupon.maxDiscount);
-    }
-  } else {
-    discount = coupon.value;
-  }
-
-  return NextResponse.json({
-    code: coupon.code,
-    discount,
-    description: coupon.description,
-  }, { status: 200 });
 }

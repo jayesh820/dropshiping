@@ -16,6 +16,8 @@ const NAV_SECTIONS = [
   {
     label: "Main",
     items: [
+      {label:"CJ Dropshipping",href:"/admin/cj",icon:<span className="font-bold">CJ</span>},
+      {label:"Administrators",href:"/admin/team",icon:<span aria-hidden>◎</span>},
       {
         label: "Dashboard",
         href: "/admin",

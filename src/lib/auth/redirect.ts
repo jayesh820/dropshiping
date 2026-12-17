@@ -1,40 +1,25 @@
-// ============================================
-// Canonical auth redirect URL
-// ============================================
-// OAuth redirect URLs must EXACTLY match an entry in:
-//   • Supabase Dashboard → Authentication → URL Configuration → Redirect URLs
-//   • Google Cloud Console → OAuth client → Authorized redirect URIs
-//
-// Building them from `window.location.origin` meant the value changed with
-// whatever host the browser happened to be on — apex vs www, localhost vs a
-// LAN IP, and a fresh URL for every Vercel preview deploy. Any origin missing
-// from both allowlists fails, which is why sign-in "worked for me" but not
-// for some customers (e.g. anyone landing on www when only the apex was
-// registered).
-//
-// NEXT_PUBLIC_APP_URL pins it to one canonical origin. It falls back to the
-// live origin only when unset, so local dev still works out of the box.
-// ============================================
-
-/** The canonical site origin, with no trailing slash. */
-export function getSiteOrigin(): string {
-  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (configured) return configured.replace(/\/+$/, "");
-
-  if (typeof window !== "undefined") return window.location.origin;
-
-  // Vercel sets this for preview/production deploys.
-  if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`;
-
-  return "http://localhost:3001";
+/** Resolve only routes within this store, including checkout query strings. */
+export function safeDestination(value:unknown,fallback="/account"){
+  if(typeof value!=="string" || !value.startsWith("/") || value.startsWith("//") || value.includes("\\") || /[\x00-\x1f]/.test(value))return fallback;
+  const target=URL.parse(value,"https://store.invalid");
+  if(!target || target.origin!=="https://store.invalid" || target.pathname.startsWith("//") ||
+    /^\/(api|auth)(\/|$)/.test(target.pathname))return fallback;
+  return target.pathname+target.search;
 }
 
-/**
- * Build the OAuth callback URL.
- * `next` is where the user lands after a successful sign-in.
- */
-export function getAuthCallbackUrl(next = "/"): string {
-  // Only same-site relative paths — never hand an absolute URL to `next`.
-  const safe = next.startsWith("/") && !next.startsWith("//") ? next : "/";
-  return `${getSiteOrigin()}/auth/callback?next=${encodeURIComponent(safe)}`;
+export function validOrigin(origin:string){
+  const url=URL.parse(origin);
+  if(!url)return false;
+  if(process.env.NODE_ENV==="development" && ["localhost","127.0.0.1"].includes(url.hostname) && url.port==="3001")return true;
+  return url.origin===URL.parse(process.env.NEXT_PUBLIC_APP_URL||"")?.origin;
+}
+
+export async function startGoogle(next:string){
+  const res=await fetch("/api/auth/google",{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({next}),signal:AbortSignal.timeout(15000)
+  });
+  const data=await res.json();
+  if(!res.ok||!data.url)throw new Error(data.error||"Could not start Google sign-in.");
+  window.location.assign(data.url);
 }

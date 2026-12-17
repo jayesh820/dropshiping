@@ -23,6 +23,7 @@ export async function GET(
     include: {
       category: { select: { slug: true, name: true } },
       variants: {
+        where:{isActive:true},
         orderBy: { createdAt: "asc" },
       },
       comboComponents: {
@@ -117,6 +118,12 @@ export async function PUT(
     comboComponents,
   } = body;
 
+  const source=await prisma.product.findUnique({where:{id},select:{tags:true}});
+  const imported=source?.tags.includes("CJ");
+  if(!source || !Array.isArray(variants) || variants.some(v=>!v || !Number.isFinite(Number(v.price)) || Number(v.price)<=0 || !Number.isSafeInteger(Number(v.stock)) || Number(v.stock)<0))
+    return NextResponse.json({error:"Check product, selling prices and inventory."},{status:400});
+  if(imported && (!Array.isArray(variants)||variants.some(v=>!v.id||v.id.startsWith("var-"))||comboComponents?.length))
+    return NextResponse.json({error:"Import supplier variants through CJ."},{status:400});
   // Find category
   let categoryId: string | null = null;
   if (categorySlug) {
@@ -133,7 +140,7 @@ export async function PUT(
         slug,
         description: description || "",
         categoryId,
-        tags: tags || [],
+        tags: imported?Array.from(new Set([...(tags||[]),"CJ"])):tags||[],
         features: features?.filter((f: string) => f.trim()) || [],
         images: images?.filter((i: string) => i.trim()) || [],
         metaTitle: metaTitle || name,
@@ -145,8 +152,8 @@ export async function PUT(
 
     // Sync variants: delete removed, update existing, create new
     const existingVariants = await tx.productVariant.findMany({
-      where: { productId: id },
-      select: { id: true },
+      where: { productId:id,isActive:true },
+      select: { id: true,sku:true },
     });
     const existingIds = existingVariants.map((v) => v.id);
     const incomingIds = (variants || [])
@@ -157,7 +164,7 @@ export async function PUT(
     const toDelete = existingIds.filter((eid: string) => !incomingIds.includes(eid));
     if (toDelete.length > 0) {
       await tx.cartItem.deleteMany({ where: { variantId: { in: toDelete } } });
-      await tx.productVariant.deleteMany({ where: { id: { in: toDelete } } });
+      await tx.productVariant.updateMany({where:{id:{in:toDelete}},data:{isActive:false}});
     }
 
     // Update existing variants & create new ones
@@ -174,7 +181,7 @@ export async function PUT(
         price: Math.round(Number(v.price) * 100),
         compareAtPrice: v.compareAtPrice ? Math.round(Number(v.compareAtPrice) * 100) : null,
         availableStock: Number(v.stock) || 0,
-        sku: buildSku(slug, v, index),
+        sku: (imported && existingVariants.find(row=>row.id===v.id)?.sku) || buildSku(slug, v, index),
       };
 
       if (v.id && !v.id.startsWith("var-") && existingIds.includes(v.id)) {

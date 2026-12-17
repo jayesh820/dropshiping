@@ -25,7 +25,7 @@ export async function PATCH(request: NextRequest, { params }: Params) {
   const body = await request.json();
   const { quantity } = body;
 
-  if (typeof quantity !== "number" || quantity < 0) {
+  if (!Number.isSafeInteger(quantity) || quantity < 0) {
     return NextResponse.json({ error: "Invalid quantity" }, { status: 400 });
   }
 

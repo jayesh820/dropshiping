@@ -15,7 +15,7 @@ import { useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
-import { getAuthCallbackUrl } from "@/lib/auth/redirect";
+import { startGoogle,safeDestination } from "@/lib/auth/redirect";
 import { BRAND } from "@/lib/brand";
 
 const inputCls =
@@ -48,8 +48,7 @@ export default function SignupPage() {
 
 function SignupForm() {
   const searchParams = useSearchParams();
-  const destination = searchParams.get("redirect") || "/";
-  const redirectTo = destination.startsWith("/") && !destination.startsWith("//") && !destination.includes("\\") ? destination : "/";
+  const redirectTo=safeDestination(searchParams.get("redirect"));
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -136,48 +135,10 @@ function SignupForm() {
   async function handleGoogleSignup() {
     setError(null);
     setGoogleLoading(true);
-
-    try {
-      const supabase = createClient();
-      if (!supabase) {
-        setError("Authentication service not configured. Please try email signup.");
-        setGoogleLoading(false);
-        return;
-      }
-
-      // Canonical redirect URL — must match the allowlists in Supabase and
-      // Google Cloud exactly. Previously built from window.location.origin,
-      // which varied by host (apex/www/preview) and silently failed.
-      const callbackUrl = getAuthCallbackUrl(redirectTo);
-
-      const { error: oauthError } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo: callbackUrl,
-          queryParams: {
-            access_type: "offline",
-            prompt: "consent",
-          },
-        },
-      });
-
-      if (oauthError) {
-        console.error("[Auth] Google sign-in could not start", {
-          message: oauthError.message,
-          status: oauthError.status,
-          callbackUrl,
-        });
-        // Check for common config errors
-        if (oauthError.message.includes("provider") || oauthError.message.includes("not enabled")) {
-          setError("Google sign-in is not enabled yet. Please use email signup for now.");
-        } else {
-          setError(oauthError.message);
-        }
-        setGoogleLoading(false);
-      }
-    } catch (err) {
-      console.error("[Auth] Unexpected error starting Google sign-in", err);
-      setError("Google sign-in is not available right now. Please use email signup, or try again in a moment.");
+    try{
+      await startGoogle(redirectTo);
+    }catch(err){
+      setError(err instanceof Error?err.message:"Unable to start Google sign-in.");
       setGoogleLoading(false);
     }
   }

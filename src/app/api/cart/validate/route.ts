@@ -58,19 +58,21 @@ export async function POST(request: NextRequest) {
       price: true,
       availableStock: true,
       fulfillmentType: true,
-      product: { select: { name: true } },
+      product: { select: { name: true,tags:true } },
     },
   });
 
-  const found = new Map(variants.map((v) => [v.id, v]));
+  const buyable=variants.filter(v=>v.fulfillmentType!=="STOCKED"||v.availableStock>0);
+  const found = new Map(buyable.map((v) => [v.id, v]));
 
   return NextResponse.json({
     // Current price is returned so the cart can correct a stale snapshot
     // rather than showing one number and charging another.
-    valid: variants.map((v) => ({
+    valid: buyable.map((v) => ({
       variantId: v.id,
       price: v.price,
       name: v.product.name,
+      onlineOnly:v.product.tags.includes("CJ"),
       // Combos and print-on-demand items are never "out of stock"; only
       // STOCKED variants track inventory.
       inStock: v.fulfillmentType !== "STOCKED" || v.availableStock > 0,

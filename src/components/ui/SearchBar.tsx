@@ -43,7 +43,6 @@ export default function SearchBar({ className = "" }: SearchBarProps) {
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (query.trim()) {
-      // TODO: Connect to Postgres full-text search
       router.push(`/search?q=${encodeURIComponent(query.trim())}`);
       setIsOpen(false);
       setQuery("");

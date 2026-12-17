@@ -5,6 +5,7 @@
 // ============================================
 
 import { NextResponse } from "next/server";
+import { safeTracking } from "@/lib/checkout";
 import { prisma } from "@/lib/prisma";
 import { getUser, syncUserProfile } from "@/lib/auth";
 
@@ -23,6 +24,8 @@ export async function GET() {
       orderNumber: true,
       status: true,
       paymentStatus: true,
+      razorpayOrderId:true,
+      refundedAmount:true,
       subtotal: true,
       shippingAmount: true,
       discountAmount: true,
@@ -57,8 +60,10 @@ export async function GET() {
   });
 
   return NextResponse.json({
-    orders: orders.map((o) => ({
+    orders: orders.map(({razorpayOrderId,...o}) => ({
+      paymentMethod:razorpayOrderId?"razorpay":"cod",
       ...o,
+      trackingUrl:safeTracking(o.trackingUrl),
       createdAt: o.createdAt.toISOString(),
       shippedAt: o.shippedAt?.toISOString() ?? null,
       deliveredAt: o.deliveredAt?.toISOString() ?? null,

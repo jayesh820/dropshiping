@@ -94,7 +94,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
           }
         }
       } catch {
-        localStorage.removeItem(CART_STORAGE_KEY);
+        try { localStorage.removeItem(CART_STORAGE_KEY); } catch { /* Storage is blocked. Keep the cart in memory. */ }
       }
       setIsHydrated(true);
     });
@@ -174,7 +174,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   // Persist to localStorage on change (after hydration)
   useEffect(() => {
     if (isHydrated) {
-      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(items));
+      try { localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(items)); } catch { /* Storage is blocked. Keep the cart in memory. */ }
     }
   }, [items, isHydrated]);
 

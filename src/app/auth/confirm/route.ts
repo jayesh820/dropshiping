@@ -14,7 +14,14 @@ export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
   const tokenHash = searchParams.get("token_hash");
   const type = searchParams.get("type");
-  const next = searchParams.get("next") ?? "/";
+  const destination=searchParams.get("next")??"/";
+  const next=new URL("/",origin);
+  const target=URL.parse(destination,origin);
+  if(destination.startsWith("/") && target?.origin===origin){
+    next.pathname=target.pathname;
+    next.search=target.search;
+  }
+  next.searchParams.set("confirmed","true");
 
   if (tokenHash && type) {
     const supabase = await createClient();
@@ -37,7 +44,7 @@ export async function GET(request: Request) {
 
       // For email confirmation, redirect to homepage with success indicator
       return NextResponse.redirect(
-        `${origin}${next}?confirmed=true`
+        next
       );
     }
   }

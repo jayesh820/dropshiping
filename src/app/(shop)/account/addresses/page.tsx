@@ -4,10 +4,11 @@
 // Addresses Page
 // ============================================
 // Manage shipping addresses. Add, edit, delete, set default.
-// Placeholder — will connect to Prisma later.
+
 // ============================================
 
-import { useState, useEffect, useCallback } from "react";
+import { addressesRequest } from "@/lib/addresses";
+import { useState, useEffect } from "react";
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/ToastProvider";
 
@@ -53,59 +54,22 @@ export default function AddressesPage() {
   const [formData, setFormData] = useState(EMPTY_ADDRESS);
   const [mounted, setMounted] = useState(false);
 
-  // Load from localStorage
   useEffect(() => {
-    queueMicrotask(() => {
-      const stored = localStorage.getItem("tryrix_account_addresses");
-      if (stored) {
-        try { setAddresses(JSON.parse(stored)); } catch { /* ignore */ }
-      }
-      setMounted(true);
-    });
-  }, []);
+    addressesRequest().then(setAddresses).catch(()=>addToast("Could not load addresses")).finally(()=>setMounted(true));
+  }, [addToast]);
 
-  // Persist on change
-  const persistAddresses = useCallback((updated: Address[]) => {
-    setAddresses(updated);
-    localStorage.setItem("tryrix_account_addresses", JSON.stringify(updated));
-    // Also sync to checkout format
-    const checkoutAddresses = updated.map(a => ({
-      id: a.id,
-      fullName: a.fullName,
-      phone: a.phone,
-      line1: a.addressLine1,
-      line2: a.addressLine2,
-      city: a.city,
-      state: a.state,
-      pincode: a.pincode,
-    }));
-    localStorage.setItem("tryrix_addresses", JSON.stringify(checkoutAddresses));
-  }, []);
-
-  const handleSubmit = (e: React.FormEvent) => {
+  async function persist(action:string,address:Partial<Address>){
+    try {
+      setAddresses(await addressesRequest(action,address));
+      addToast(action==="delete"?"Address removed":"Address saved");
+      setFormData(EMPTY_ADDRESS);
+      setShowForm(false);
+      setEditingId(null);
+    } catch { addToast("Could not save. Check phone and PIN code and try again."); }
+  }
+  const handleSubmit = (e:React.FormEvent) => {
     e.preventDefault();
-
-    if (editingId) {
-      // Update existing
-      const updated = addresses.map((a) =>
-        a.id === editingId ? { ...formData, id: editingId } : a
-      );
-      persistAddresses(updated);
-      addToast("Address updated");
-    } else {
-      // Add new
-      const newAddress: Address = {
-        ...formData,
-        id: `addr-${Date.now()}`,
-        isDefault: addresses.length === 0,
-      };
-      persistAddresses([...addresses, newAddress]);
-      addToast("Address added");
-    }
-
-    setFormData(EMPTY_ADDRESS);
-    setShowForm(false);
-    setEditingId(null);
+    void persist("save",{...formData,id:editingId??undefined});
   };
 
   const handleEdit = (address: Address) => {
@@ -114,16 +78,8 @@ export default function AddressesPage() {
     setShowForm(true);
   };
 
-  const handleDelete = (id: string) => {
-    const updated = addresses.filter((a) => a.id !== id);
-    persistAddresses(updated);
-    addToast("Address removed");
-  };
-
-  const handleSetDefault = (id: string) => {
-    const updated = addresses.map((a) => ({ ...a, isDefault: a.id === id }));
-    persistAddresses(updated);
-  };
+  const handleDelete = (id:string) => persist("delete",{id});
+  const handleSetDefault = (id:string) => persist("default",{id});
 
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>

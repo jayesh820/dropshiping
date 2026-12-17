@@ -120,6 +120,7 @@ model Address {
 /// Product — a design/style (e.g. "Galaxy Oversized Tee").
 /// Has multiple variants (size × color combinations).
 model Product {
+  supplier CjProduct?
   id          String   @id @default(cuid())
   name        String
   slug        String   @unique /// SEO-friendly URL: /products/galaxy-oversized-tee
@@ -165,6 +166,7 @@ model Product {
 /// Stocked variants track availableStock/reservedStock.
 /// POD variants leave stock fields at 0 (ignored by business logic).
 model ProductVariant {
+  supplier CjVariant?
   id        String  @id @default(cuid())
   productId String
   product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
@@ -295,6 +297,7 @@ model ComboComponent {
 /// Order — a placed purchase. Supports both logged-in users and guest checkout.
 /// For guests: userId is null, guestEmail is set.
 model Order {
+  fulfillment CjFulfillment?
   id          String @id @default(cuid())
   orderNumber String @unique /// Human-readable: TRX-20260704-XXXX
 
@@ -600,4 +603,48 @@ model SiteSetting {
   updatedAt DateTime @updatedAt
 
   @@map("site_settings")
+}
+
+model CjProduct {
+  pid String @id
+  productId String @unique
+  product Product @relation(fields:[productId], references:[id], onDelete:Cascade)
+  margin Int
+  origin String
+  freight Json
+  syncedAt DateTime @default(now())
+  @@map("cj_products")
+}
+
+model CjVariant {
+  vid String @id
+  variantId String @unique
+  variant ProductVariant @relation(fields:[variantId], references:[id], onDelete:Cascade)
+  costUsd Decimal @db.Decimal(14,4)
+  @@map("cj_variants")
+}
+
+model CjFulfillment {
+  orderId String @id
+  order Order @relation(fields:[orderId], references:[id], onDelete:Restrict)
+  remoteId String? @unique
+  lines Json
+  origin String
+  carrier String
+  state String @default("QUEUED")
+  remoteStatus String?
+  attempts Int @default(0)
+  nextRun DateTime @default(now())
+  lease String?
+  error String?
+  updatedAt DateTime @updatedAt
+  @@index([state,nextRun])
+  @@map("cj_fulfillments")
+}
+
+model CjSession {
+  account String @id
+  payload String
+  nextCall DateTime
+  @@map("cj_sessions")
 }

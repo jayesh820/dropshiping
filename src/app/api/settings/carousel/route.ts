@@ -136,11 +136,12 @@ export async function PUT(request: NextRequest) {
 /** Keep links internal and root-relative. */
 function normaliseLink(link: string): string {
   const trimmed = link.trim();
-  if (!trimmed) return "/shop";
+  if (!trimmed || trimmed.startsWith("//") || trimmed.includes("\\")) return "/shop";
   // Strip any scheme/host someone pasted in; keep only the path.
   if (/^https?:\/\//i.test(trimmed)) {
     try {
-      return new URL(trimmed).pathname || "/shop";
+      const path=new URL(trimmed).pathname;
+      return path.startsWith("//")?"/shop":path;
     } catch {
       return "/shop";
     }

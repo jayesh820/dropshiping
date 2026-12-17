@@ -12,7 +12,8 @@
 // could not hold a session — because cookies are per-origin.
 // ============================================
 
-import "dotenv/config";
+import {config} from "dotenv";
+config({path:[".env.development.local",".env.local",".env"],quiet:true});
 import { execSync } from "node:child_process";
 
 type Check = { name: string; ok: boolean; detail: string; fix?: string };
